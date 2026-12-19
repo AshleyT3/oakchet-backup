@@ -648,10 +648,23 @@ class BackupStorageWriter(ProcessThreadContextMixin):
                                 self.object_name_reservations.unreserve_name(
                                     candidate_name
                                 )
+                                taken_reason = "already exists in the destination"
                             else:
                                 logging.debug(
                                     f"{candidate_name} already reserved by "
                                     f"sibling backup."
+                                )
+                                taken_reason = (
+                                    "already reserved by another upload in "
+                                    "this backup"
+                                )
+                            if self.object_name is not None:
+                                # A forced name (the backup history object) is
+                                # never renamed or overwritten.
+                                raise BackupException(
+                                    f"Cannot store {self.source_path}: the "
+                                    f"object name {candidate_name} is "
+                                    f"{taken_reason}."
                                 )
                             counter += 1
                             if counter > 1000:
