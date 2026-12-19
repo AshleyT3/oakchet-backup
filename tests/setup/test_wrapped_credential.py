@@ -370,3 +370,47 @@ def test_google_interface_without_credential_type_fails_clearly():
         CredentialTypeNotFoundError, match="Credential type not found"
     ):
         GoogleStorageInterface(storage_def=storage_def)
+
+
+def test_import_force_short_secret_over_wrapped_secret_replaces_definition(
+    keyring_creds, tmp_path: Path, monkeypatch
+):
+    """'creds import --force' replaces an existing storage definition rather
+    than merging into it: a definition whose secret was wrapped, overwritten
+    by an export whose secret is short, must not keep the stale wrapped
+    value, or loading fails because the keyring holds no wrap key (B44)."""
+    _isolate_home(monkeypatch, tmp_path / "home")
+    _create_cloud_storage_def(TEST_STORAGE_DEF_NAME)
+    export_path = tmp_path / "test-export.json"
+    args = create_argparse().parse_args(
+        ["creds", "export", TEST_STORAGE_DEF_NAME, str(export_path)]
+    )
+    args.func(args)
+    key_file_path = tmp_path / "test-sa-key.json"
+    _write_test_key_file(
+        key_file_path,
+        {
+            "private_key": _new_test_private_key_pem(),
+            "client_email": TEST_CLIENT_EMAIL,
+        },
+    )
+    _set_storage_key_file(TEST_STORAGE_DEF_NAME, key_file_path)
+
+    args = create_argparse().parse_args(
+        [
+            "creds",
+            "import",
+            TEST_STORAGE_DEF_NAME,
+            str(export_path),
+            "--no-prompt",
+            "--force",
+        ]
+    )
+    args.func(args)
+
+    _, _, storage_def_dict = AtbuConfig.access_cloud_storage_config(
+        storage_def_name=TEST_STORAGE_DEF_NAME,
+        must_exist=True,
+    )
+    assert WRAPPED_KEY not in storage_def_dict[CONFIG_SECTION_DRIVER]
+    assert _load_storage_secret(storage_def_dict) == TEST_SHORT_SECRET

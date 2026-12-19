@@ -1409,6 +1409,10 @@ you will lose access to all data in that backup:"""
                 not sdc.desc_cred.credential.is_password_protected
                 for sdc in cred_set.storage_def_creds
             )
+        # The imported storage definition replaces an existing one of the same
+        # name. Merging would keep values the import does not have, such as a
+        # stale "<value>-wrapped" secret (B44).
+        self.get_storage_defs_section().pop(storage_def_name, None)
         # Merge 'general' and 'storage-definitions' sections from import to dest config.
         deep_union_dicts(
             dest=self.get_storage_defs_section(),
