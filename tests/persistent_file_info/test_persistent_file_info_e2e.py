@@ -1479,3 +1479,44 @@ def test_arrange_undo(
             di1=target_source_orig, di2=target_source_undo
         )
     pass
+
+@pytest.mark.parametrize("is_relative", [True, False], ids=["relative", "full"])
+def test_diff_move_duplicates_with_relative_paths(
+    is_relative: bool,
+    tmp_path: Path,
+    pytester: Pytester,
+):
+    """'diff --action move-duplicates' accepts relative paths for location A
+    and the move destination (B38). Before, it required full paths."""
+    # pytester runs the command with its own folder as the current folder.
+    work_dir = pytester.path
+    prefix = "" if is_relative else str(work_dir) + os.sep
+    test_content = b"test data: duplicate content"
+    (work_dir / "test-loc-a" / "sub").mkdir(parents=True)
+    (work_dir / "test-loc-b").mkdir()
+    (work_dir / "test-loc-a" / "sub" / "test-dup.txt").write_bytes(test_content)
+    (work_dir / "test-loc-a" / "test-unique.txt").write_bytes(b"test data: unique")
+    (work_dir / "test-loc-b" / "test-dup.txt").write_bytes(test_content)
+
+    rr = run_atbu(
+        pytester,
+        tmp_path,
+        "diff",
+        # Per-file info: per-dir info has its own problem, see backlog B48.
+        f"--{ATBU_PERSIST_TYPE_PER_FILE}",
+        "--location-a",
+        prefix + "test-loc-a",
+        "--location-b",
+        prefix + "test-loc-b",
+        "--action",
+        "move-duplicates",
+        "--move-destination",
+        prefix + "test-moved",
+        log_base_name="diff-move-relative",
+    )
+
+    assert rr.ret == ExitCode.OK
+    assert (work_dir / "test-moved" / "sub" / "test-dup.txt").read_bytes() == test_content
+    assert not (work_dir / "test-loc-a" / "sub" / "test-dup.txt").exists()
+    assert (work_dir / "test-moved" / "sub" / "test-dup.txt.atbu").is_file()
+    assert (work_dir / "test-loc-a" / "test-unique.txt").exists()

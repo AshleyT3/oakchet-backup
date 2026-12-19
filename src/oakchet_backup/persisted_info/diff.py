@@ -94,7 +94,8 @@ class FileInformationCommandBase:
             raise LocationDoesNotExistException(
                 f"The location is not a directory: {root_source_dir}"
             )
-        self.root_source_dir = root_source_dir
+        # Relative paths are relative to the current folder (B38).
+        self.root_source_dir = os.path.abspath(root_source_dir)
         self._file_info_to_affect = file_info_to_affect
         self.directories_affected = set()
         if self.dryrun:
@@ -134,16 +135,9 @@ class MoveFileInformationCommand(FileInformationCommandBase):
             dryrun=dryrun,
         )
         if move_destination is None:
-            raise ValueError(
-                "move_destination is None but must be an absolute path to an existing directory."
-            )
-        if os.path.abspath(move_destination).strip("\\/") != move_destination.strip(
-            "\\/"
-        ):
-            raise ValueError(
-                "move_destination must be an absolute path to an existing directory."
-            )
-        self.move_destination = move_destination
+            raise ValueError("move_destination is None but must be a directory path.")
+        # Relative paths are relative to the current folder (B38).
+        self.move_destination = os.path.abspath(move_destination)
 
     def _get_file_info_move_dest_path(
         self,
