@@ -349,8 +349,19 @@ def has_glob_chars(s) -> bool:
     return RE_CONTAINS_GLOB_CHARS.match(s) is not None
 
 
+# LIKE patterns are used only where paths are case-insensitive (Windows),
+# where '|' cannot be part of a path, so it is the escape character.
+_SQL_LIKE_ESCAPE_CHAR = "|"
+
+
 def _fn_pat_to_sql_like_pat(fn_pat: str):
-    sql_like_pat = fn_pat.replace("*", "%")
+    """Convert a file name pattern to a LIKE pattern for use with
+    ESCAPE _SQL_LIKE_ESCAPE_CHAR: a literal '_' or '%' in the pattern
+    matches only itself (B40)."""
+    e = _SQL_LIKE_ESCAPE_CHAR
+    sql_like_pat = fn_pat.replace(e, e + e)
+    sql_like_pat = sql_like_pat.replace("_", e + "_").replace("%", e + "%")
+    sql_like_pat = sql_like_pat.replace("*", "%")
     sql_like_pat = sql_like_pat.replace("?", "_")
     return sql_like_pat
 
@@ -368,8 +379,9 @@ def _fn_pat_to_sql_where_expr(
         return f"{column_name} = ?", fn_pat
     if is_platform_path_case_sensitive():
         return f"{column_name} GLOB ?", ("?" * fn_pat_start_pos) + fn_pat
-    return f"{column_name} LIKE ?", ("_" * fn_pat_start_pos) + _fn_pat_to_sql_like_pat(
-        fn_pat
+    return (
+        f"{column_name} LIKE ? ESCAPE '{_SQL_LIKE_ESCAPE_CHAR}'",
+        ("_" * fn_pat_start_pos) + _fn_pat_to_sql_like_pat(fn_pat),
     )
 
 
