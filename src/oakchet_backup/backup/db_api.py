@@ -637,6 +637,17 @@ CREATE TRIGGER IF NOT EXISTS create_backup_file_info_trigger BEFORE INSERT ON ba
 
             if cur_db_ver is None:
                 raise BackupFileInformationError(f"The database version cannot be None")
+            known_versions = [step.version for step in DbSchema.schema_setup_steps]
+            if cur_db_ver not in known_versions:
+                # Checked before anything is changed, so a history written by a
+                # newer release is not copied or upgraded (F34).
+                raise BackupDatabaseSchemaError(
+                    f"The backup history database has schema version "
+                    f"{cur_db_ver}, which this release does not know (it knows "
+                    f"up to {DbSchema.VERSION}). It was likely written by a newer "
+                    f"release of {PRODUCT_NAME}: upgrade to that release or later. "
+                    f"Nothing was changed."
+                )
 
         if row_count == 0:
             if not is_first_time_init:
