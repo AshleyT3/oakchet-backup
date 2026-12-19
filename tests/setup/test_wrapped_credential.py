@@ -37,7 +37,11 @@ from oakchet_backup.backup.credentials import (
     CredentialStoreProvider,
     DescribedCredential,
 )
-from oakchet_backup.backup.exception import CredentialInvalid, CredentialRequestInvalidError
+from oakchet_backup.backup.exception import (
+    CredentialInvalid,
+    CredentialRequestInvalidError,
+    CredentialTypeNotFoundError,
+)
 from oakchet_backup.backup.storage_def_credentials import StorageDefCredentialSet
 from oakchet_backup.backup.storage_interface.google import GoogleStorageInterface
 
@@ -351,3 +355,18 @@ def test_set_password_key_file_without_private_key_fails(
     with pytest.raises(CredentialRequestInvalidError, match="does not have both"):
         _set_storage_key_file(TEST_STORAGE_DEF_NAME, key_file_path)
     assert keyring_creds == keyring_before
+
+
+def test_google_interface_without_credential_type_fails_clearly():
+    """A Google storage definition with no credential type stops with a
+    clear error, not a TypeError from raising a plain string (B45)."""
+    storage_def = {
+        CONFIG_SECTION_DRIVER: {
+            CONFIG_VALUE_NAME_DRIVER_STORAGE_KEY: TEST_CLIENT_EMAIL,
+            CONFIG_VALUE_NAME_DRIVER_STORAGE_SECRET: CredentialByteArray(b"x"),
+        }
+    }
+    with pytest.raises(
+        CredentialTypeNotFoundError, match="Credential type not found"
+    ):
+        GoogleStorageInterface(storage_def=storage_def)

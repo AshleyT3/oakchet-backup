@@ -43,6 +43,7 @@ from atbu.common.exception import (
 )
 
 from ..credentials import CredentialByteArray
+from ..exception import CredentialTypeNotFoundError
 from .base import (
     AUTO_FIND_CREATE_CONTAINER_INDICATOR_CHAR,
     StorageContainerInterface,
@@ -179,7 +180,9 @@ class GoogleStorageInterface(StorageInterface):
     def _create_credential(self):
         password_type = self.driver_config.get(CONFIG_PASSWORD_TYPE)
         if password_type is None:
-            raise f"Credential type not found in configuration."
+            raise CredentialTypeNotFoundError(
+                "Credential type not found in configuration."
+            )
         secret = self.driver_config[CONFIG_VALUE_NAME_DRIVER_STORAGE_SECRET]
         if isinstance(secret, (CredentialByteArray, bytearray, bytes)):
             secret = secret.decode("utf-8")
