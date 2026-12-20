@@ -397,6 +397,24 @@ def _fn_pat_to_sql_where_expr(
     )
 
 
+def _db_row_to_backup_file_name(row) -> Union[BackupFileName, None]:
+    """A row of DbQueryStrings.build_bfi_query (columns as in _db_row_to_bfi)
+    as a BackupFileName, or None if the backup does not have the file: it was
+    neither backed up by that backup nor unchanged since an earlier backup.
+    """
+    is_successful = row[12] != 0
+    is_unchanged_since_last = row[17] != 0
+    if not is_successful and not is_unchanged_since_last:
+        return None
+    return BackupFileName(
+        bfi_id=row[0],
+        sb_id=row[1],
+        path=row[3],
+        is_successful=is_successful,
+        is_unchanged_since_last=is_unchanged_since_last,
+    )
+
+
 def get_path_for_cmp(path: str) -> str:
     return os.path.normcase(split_path_root(path)[1])
 
@@ -1301,6 +1319,56 @@ class DbAppApi:
             dup_list.append(bfi)
         return dup_list
 
+    def get_file_names_matching_fn_pat_file_first(
+        self,
+        specific_backup_ids: list[int],
+        fn_pat: str,
+        batch_size: int = 500,
+    ) -> dict[int, list[BackupFileName]]:
+        """For each of several backups, the same files as get_bfi_matching_fn_pat
+        with detail SELECTION_DETAIL_NAMES, found file first: the pattern is
+        matched once against all paths, then only rows for matching paths in
+        the given backups are read. Far less work than searching each backup's
+        files when several backups are selected and few paths match.
+        Returns {specific_backup_id: names sorted by nc_path}.
+        """
+        fn_pat = fn_pat.strip()
+        if fn_pat == "*":
+            raise ValueError("A file-first search needs a pattern other than '*'.")
+        result: dict[int, list[BackupFileName]] = {
+            sb_id: [] for sb_id in specific_backup_ids
+        }
+        if not specific_backup_ids:
+            return result
+        path_where_expr, expr_pattern = _fn_pat_to_sql_where_expr("path", 0, fn_pat)
+        pv_ids = [
+            row[0]
+            for row in self.db.execute(
+                f"SELECT id FROM path_values WHERE {path_where_expr};", (expr_pattern,)
+            )
+        ]
+        sb_qmarks = ",".join(["?"] * len(specific_backup_ids))
+        for i in range(0, len(pv_ids), batch_size):
+            pv_ids_batch = pv_ids[i : i + batch_size]
+            pv_qmarks = ",".join(["?"] * len(pv_ids_batch))
+            # The same query and joins as get_bfi_matching_fn_pat, so the same
+            # rows are selected.
+            query_str = DbQueryStrings.build_bfi_query(
+                where_expr=(
+                    f" bfi.path_value_id IN ({pv_qmarks}) "
+                    f" AND bfi.specific_backup_id IN ({sb_qmarks}) "
+                )
+            )
+            for row in self.db.execute(
+                query_str, (*pv_ids_batch, *specific_backup_ids)
+            ):
+                name = _db_row_to_backup_file_name(row)
+                if name is not None:
+                    result[name.sb_id].append(name)
+        for name_list in result.values():
+            name_list.sort(key=lambda b: b.nc_path)
+        return result
+
     def get_bfi_matching_fn_pat(
         self,
         specific_backup_id: int,
@@ -1337,26 +1405,13 @@ class DbAppApi:
         )
 
         if detail == SELECTION_DETAIL_NAMES:
-            # Names only (e.g., list): the same rows, but only the path and flags
-            # are kept (columns as in _db_row_to_bfi), and finding which backup
-            # holds each unchanged file's data is skipped. Keep only the files
-            # this backup has: backed up by it, or unchanged since an earlier
-            # backup.
+            # Names only (e.g., list): the same rows, but finding which backup
+            # holds each unchanged file's data is skipped.
             name_list: list[BackupFileName] = []
             for row in c:
-                is_successful = row[12] != 0
-                is_unchanged_since_last = row[17] != 0
-                if not is_successful and not is_unchanged_since_last:
-                    continue
-                name_list.append(
-                    BackupFileName(
-                        bfi_id=row[0],
-                        sb_id=row[1],
-                        path=row[3],
-                        is_successful=is_successful,
-                        is_unchanged_since_last=is_unchanged_since_last,
-                    )
-                )
+                name = _db_row_to_backup_file_name(row)
+                if name is not None:
+                    name_list.append(name)
             name_list.sort(key=lambda b: b.nc_path)
             return name_list
 

@@ -90,6 +90,22 @@ def get_db_api(db_file_path) -> DbAppApi:
     return db_api
 
 
+def get_file_names_matching_fnpat_file_first(
+    db_file_path: Union[str, Path],
+    sbi_ids: list[int],
+    normcase_pattern: str,
+) -> dict[int, list[BackupFileName]]:
+    """For backups sbi_ids, all in the history db_file_path, the files matching
+    normcase_pattern at selection detail SELECTION_DETAIL_NAMES, found file
+    first. See DbAppApi.get_file_names_matching_fn_pat_file_first.
+    """
+    db_api = get_db_api(db_file_path=db_file_path)
+    return db_api.get_file_names_matching_fn_pat_file_first(
+        specific_backup_ids=sbi_ids,
+        fn_pat=normcase_pattern,
+    )
+
+
 def close_db_api_for_file(db_file_path):
     """Close the database opened by get_db_api for this file and thread, if any."""
     if not hasattr(_DBAPI_INSTANCES, "db_apis"):

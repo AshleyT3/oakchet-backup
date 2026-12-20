@@ -43,7 +43,8 @@ from .backup_core import (
     BackupInformationDatabase,
 )
 from .backup_core import BackupFileInformation
-from .backup_constants import SELECTION_DETAIL_FULL
+from .backup_constants import SELECTION_DETAIL_FULL, SELECTION_DETAIL_NAMES
+from .backup_dao import get_file_names_matching_fnpat_file_first
 
 DEFAULT_PLATFORM_EXCLUDE = {
     "Windows": {
@@ -218,6 +219,32 @@ def parse_storage_def_specifiers_patterns(
     # with any patterns extracted per above.
     return result
 
+def _is_file_first_search(
+    detail: str,
+    normcase_pattern: str,
+    specific_backup_selections: list["SpecificBackupSelection"],
+) -> bool:
+    """True to search file first (F28): match the file pattern once against all
+    paths in the history, then get only the matching files in the selected
+    backups. That beats searching each backup's files when more than one
+    backup is selected and the pattern is not '*' (which matches everything).
+    Used for names-only selections (list); restore and verify search each
+    backup.
+    """
+    if detail != SELECTION_DETAIL_NAMES:
+        return False
+    if normcase_pattern.strip() == "*":
+        return False
+    if len(specific_backup_selections) <= 1:
+        return False
+    db_file_paths = {
+        str(sbs.specific_backup_info.backup_database_file_path)
+        for sbs in specific_backup_selections
+    }
+    # The selected backups of one storage definition share one history.
+    return len(db_file_paths) == 1
+
+
 def get_specific_backup_selections(
     sel_info_list: list[StorageSelectionInfo],
     detail: str = SELECTION_DETAIL_FULL,
@@ -294,19 +321,46 @@ def get_specific_backup_selections(
         for sp in si.selection_patterns:
             if sp.scope != SELECTION_SCOPE_FILE:
                 continue
+            names_by_sbi_id = None
+            if _is_file_first_search(
+                detail=detail,
+                normcase_pattern=sp.normcase_pattern,
+                specific_backup_selections=specific_backup_selections,
+            ):
+                logging.info(
+                    f"Searching {len(specific_backup_selections)} backups "
+                    f"for '{sp.normcase_pattern}'."
+                )
+                names_by_sbi_id = get_file_names_matching_fnpat_file_first(
+                    db_file_path=specific_backup_selections[
+                        0
+                    ].specific_backup_info.backup_database_file_path,
+                    sbi_ids=[
+                        sbs.specific_backup_info.sbi_id
+                        for sbs in specific_backup_selections
+                    ],
+                    normcase_pattern=sp.normcase_pattern,
+                )
             specific_backup_sel: SpecificBackupSelection
             # For each selected specific backup, from newest to oldest...
             for specific_backup_sel in specific_backup_selections:
 
-                logging.info(
-                    f"Searching in '{specific_backup_sel.specific_backup_name}' for '{sp.normcase_pattern}'.",
-                    extra={"verbosity": 1},
-                )
-
-                list_sel_fi = specific_backup_sel.specific_backup_info.get_bfi_matching_fnpat(
-                    normcase_pattern=sp.normcase_pattern,
-                    detail=detail,
-                )
+                if names_by_sbi_id is not None:
+                    list_sel_fi = names_by_sbi_id[
+                        specific_backup_sel.specific_backup_info.sbi_id
+                    ]
+                else:
+                    logging.info(
+                        f"Searching in '{specific_backup_sel.specific_backup_name}' "
+                        f"for '{sp.normcase_pattern}'.",
+                        extra={"verbosity": 1},
+                    )
+                    list_sel_fi = (
+                        specific_backup_sel.specific_backup_info.get_bfi_matching_fnpat(
+                            normcase_pattern=sp.normcase_pattern,
+                            detail=detail,
+                        )
+                    )
 
                 # For each matching specific backup file info, if it has not already
                 # matched the same path with a newer file info, add it to the selection.

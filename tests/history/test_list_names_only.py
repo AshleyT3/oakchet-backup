@@ -94,10 +94,12 @@ def _make_three_backups(run_atbu, source_dir: Path, dest_dir: Path):
     _backup(run_atbu, source_dir, dest_dir, "--ih")
 
 
-def _list(run_atbu, dest_dir: Path, *extra_args) -> tuple[list[str], str]:
+def _list(
+    run_atbu, dest_dir: Path, *extra_args, backup_pat="*", files_pat="*"
+) -> tuple[list[str], str]:
     """Returns the backup and file lines, and the whole output."""
     returncode, output = run_atbu(
-        ["list", str(dest_dir), "backup:*", "files:*", *extra_args]
+        ["list", str(dest_dir), f"backup:{backup_pat}", f"files:{files_pat}", *extra_args]
     )
     assert returncode == 0, output
     lines = [
@@ -121,6 +123,27 @@ def _file_lines_by_backup(lines: list[str]) -> list[list[str]]:
 def _get_history_db_path(dest_dir: Path) -> Path:
     (db_path,) = list((dest_dir / ".oakchet" / "backup" / "history").glob("*.atbuinf"))
     return db_path
+
+
+def _fail_oldest_test_file_4(dest_dir: Path):
+    """Simulate a file that failed after it was hashed (e.g., its upload failed):
+    its digest is recorded, but it is neither successful nor unchanged.
+    """
+    db_path = _get_history_db_path(dest_dir)
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            """
+UPDATE backup_file_info SET is_successful = 0, exception = 'test failure'
+WHERE id = (
+    SELECT bfi.id FROM backup_file_info bfi
+    INNER JOIN path_values pv ON pv.id = bfi.path_value_id
+    INNER JOIN specific_backups sb ON sb.id = bfi.specific_backup_id
+    WHERE pv.path LIKE '%test-file-4.txt'
+    ORDER BY sb.backup_start_time_utc ASC LIMIT 1
+);
+"""
+        )
+    db.close()
 
 
 def test_list_names_only_matches_check_data(env):
@@ -187,23 +210,7 @@ def test_list_names_only_skips_failed_file(env):
     """A file recorded as failed in a backup is not listed for that backup."""
     source_dir, dest_dir, run_atbu = env
     _make_three_backups(run_atbu, source_dir, dest_dir)
-    # Simulate a file that failed after it was hashed (e.g., its upload failed):
-    # its digest is recorded, but it is neither successful nor unchanged.
-    db_path = _get_history_db_path(dest_dir)
-    with sqlite3.connect(db_path) as db:
-        db.execute(
-            """
-UPDATE backup_file_info SET is_successful = 0, exception = 'test failure'
-WHERE id = (
-    SELECT bfi.id FROM backup_file_info bfi
-    INNER JOIN path_values pv ON pv.id = bfi.path_value_id
-    INNER JOIN specific_backups sb ON sb.id = bfi.specific_backup_id
-    WHERE pv.path LIKE '%test-file-4.txt'
-    ORDER BY sb.backup_start_time_utc ASC LIMIT 1
-);
-"""
-        )
-    db.close()
+    _fail_oldest_test_file_4(dest_dir)
 
     lines, output = _list(run_atbu, dest_dir)
 
@@ -214,3 +221,93 @@ WHERE id = (
         ["test-file-3.txt", "test-file-1.txt", "test-file-2.txt"],
         ["test-file-3.txt", "test-file-1.txt", "test-file-2.txt"],
     ], output
+
+
+def test_file_first_selects_same_files_as_per_backup(env):
+    """Searching file first selects the same files in each backup as searching
+    each backup, including when a file failed and when only some backups are
+    selected.
+    """
+    source_dir, dest_dir, run_atbu = env
+    _make_three_backups(run_atbu, source_dir, dest_dir)
+    _fail_oldest_test_file_4(dest_dir)
+    db_api = get_db_api(db_file_path=str(_get_history_db_path(dest_dir)))
+    try:
+        sb_ids = [
+            row[0] for row in db_api.db.execute("SELECT id FROM specific_backups;")
+        ]
+        assert len(sb_ids) == 3
+        (test_file_1_path,) = {
+            n.path
+            for n in db_api.get_bfi_matching_fn_pat(
+                specific_backup_id=sb_ids[0],
+                fn_pat="*test-file-1.txt",
+                detail=SELECTION_DETAIL_NAMES,
+            )
+        }
+        for selected_sb_ids in [sb_ids, [sb_ids[0], sb_ids[2]]]:
+            for fn_pat in [
+                os.path.normcase(test_file_1_path),
+                "*test-file-2.txt",
+                "*test-file-4.txt",
+                f"*{os.path.normcase('sub/')}*",
+                "*test-file-?.txt",
+                "*test-no-such-file*",
+            ]:
+                file_first = db_api.get_file_names_matching_fn_pat_file_first(
+                    specific_backup_ids=selected_sb_ids,
+                    fn_pat=fn_pat,
+                    batch_size=1,  # Test batching.
+                )
+                assert sorted(file_first) == sorted(selected_sb_ids)
+                for sb_id in selected_sb_ids:
+                    per_backup = db_api.get_bfi_matching_fn_pat(
+                        specific_backup_id=sb_id,
+                        fn_pat=fn_pat,
+                        detail=SELECTION_DETAIL_NAMES,
+                    )
+                    assert [
+                        (n.bfi_id, n.sb_id, n.path) for n in file_first[sb_id]
+                    ] == [(n.bfi_id, n.sb_id, n.path) for n in per_backup], fn_pat
+        # test-file-4.txt is in backups 2 and 3, but failed in backup 2.
+        file_first = db_api.get_file_names_matching_fn_pat_file_first(
+            specific_backup_ids=sb_ids, fn_pat="*test-file-4.txt"
+        )
+        assert sum(len(names) for names in file_first.values()) == 1
+        with pytest.raises(ValueError, match="other than"):
+            db_api.get_file_names_matching_fn_pat_file_first(
+                specific_backup_ids=sb_ids, fn_pat="*"
+            )
+    finally:
+        close_db_api()
+
+
+def test_list_file_first_matches_per_backup(env):
+    """list searches file first when several backups are selected and the file
+    pattern is not '*', with the same output as searching each backup.
+    """
+    source_dir, dest_dir, run_atbu = env
+    _make_three_backups(run_atbu, source_dir, dest_dir)
+
+    for files_pat in ["*test-file-2*", "*sub*"]:
+        # Without -v: the one file-first search line is always shown.
+        file_first_lines, file_first_output = _list(
+            run_atbu, dest_dir, files_pat=files_pat
+        )
+        per_backup_lines, per_backup_output = _list(
+            run_atbu, dest_dir, "-v", "--check-data", files_pat=files_pat
+        )
+        assert file_first_lines == per_backup_lines
+        assert len(file_first_lines) == 6, file_first_output
+        assert "Searching 3 backups for" in file_first_output
+        assert "Searching in" not in file_first_output
+        assert "Searching in" in per_backup_output
+        assert "backups for" not in per_backup_output
+
+    # A single backup is searched by itself.
+    lines, output = _list(
+        run_atbu, dest_dir, "-v", backup_pat="last", files_pat="*test-file-2*"
+    )
+    assert _file_lines_by_backup(lines) == [["test-file-2.txt"]], output
+    assert "Searching in" in output
+    assert "backups for" not in output
