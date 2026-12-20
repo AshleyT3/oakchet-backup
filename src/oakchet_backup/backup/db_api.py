@@ -1306,8 +1306,10 @@ class DbAppApi:
         specific_backup_id: int,
         fn_pat: str,
         cls_entity: BackupFileInformationEntityT = BackupFileInformationEntity,
-        resolve_backing: bool = True,
-    ) -> list[BackupFileInformationEntityT]:
+        detail: str = SELECTION_DETAIL_FULL,
+    ) -> list[Union[BackupFileInformationEntityT, BackupFileName]]:
+        if detail not in (SELECTION_DETAIL_FULL, SELECTION_DETAIL_NAMES):
+            raise ValueError(f"Unknown selection detail: {detail}")
         sql_args = (specific_backup_id,)
         fn_pat = fn_pat.strip()
         where_expr = ""
@@ -1334,20 +1336,34 @@ class DbAppApi:
             sql_args,
         )
 
+        if detail == SELECTION_DETAIL_NAMES:
+            # Names only (e.g., list): the same rows, but only the path and flags
+            # are kept (columns as in _db_row_to_bfi), and finding which backup
+            # holds each unchanged file's data is skipped. Keep only the files
+            # this backup has: backed up by it, or unchanged since an earlier
+            # backup.
+            name_list: list[BackupFileName] = []
+            for row in c:
+                is_successful = row[12] != 0
+                is_unchanged_since_last = row[17] != 0
+                if not is_successful and not is_unchanged_since_last:
+                    continue
+                name_list.append(
+                    BackupFileName(
+                        bfi_id=row[0],
+                        sb_id=row[1],
+                        path=row[3],
+                        is_successful=is_successful,
+                        is_unchanged_since_last=is_unchanged_since_last,
+                    )
+                )
+            name_list.sort(key=lambda b: b.nc_path)
+            return name_list
+
         bfi_list: list[BackupFileInformationEntityT] = []
         for row in c:
             bfi = self._db_row_to_bfi(row, cls_entity)
             bfi_list.append(bfi)
-
-        if not resolve_backing:
-            # Names only (e.g., list): skip finding which backup holds each
-            # unchanged file's data. Keep only the files this backup has:
-            # backed up by it, or unchanged since an earlier backup.
-            bfi_list = [
-                b for b in bfi_list if b.is_successful or b.is_unchanged_since_last
-            ]
-            bfi_list.sort(key=lambda b: b.nc_path)
-            return bfi_list
 
         bir = BackupInfoRetriever(db_api=self, cls_entity=cls_entity)
         bir.populate_backup_info(

@@ -26,6 +26,17 @@ import time
 
 import pytest
 
+from oakchet_backup.backup.backup_constants import (
+    SELECTION_DETAIL_FULL,
+    SELECTION_DETAIL_NAMES,
+)
+from oakchet_backup.backup.backup_dao import (
+    BackupFileInformation,
+    close_db_api,
+    get_db_api,
+)
+from oakchet_backup.backup.backup_entities import BackupFileName
+
 _TEST_FILES = {
     "test-file-1.txt": b"test data 1",
     "test-file-2.txt": b"test data 2",
@@ -130,6 +141,46 @@ def test_list_names_only_matches_check_data(env):
     ], names_only_output
     assert _BACKING_LOOKUP_DEBUG_TEXT not in names_only_output
     assert _BACKING_LOOKUP_DEBUG_TEXT in checked_output
+
+
+def test_names_detail_selects_same_files_as_full_detail(env):
+    """SELECTION_DETAIL_NAMES selects the same files as SELECTION_DETAIL_FULL,
+    as lightweight BackupFileName objects.
+    """
+    source_dir, dest_dir, run_atbu = env
+    _make_three_backups(run_atbu, source_dir, dest_dir)
+    db_api = get_db_api(db_file_path=str(_get_history_db_path(dest_dir)))
+    try:
+        sb_ids = [
+            row[0] for row in db_api.db.execute("SELECT id FROM specific_backups;")
+        ]
+        assert len(sb_ids) == 3
+        for sb_id in sb_ids:
+            for fn_pat in ["*", "*test-file-2.txt"]:
+                full = db_api.get_bfi_matching_fn_pat(
+                    specific_backup_id=sb_id,
+                    fn_pat=fn_pat,
+                    cls_entity=BackupFileInformation,
+                    detail=SELECTION_DETAIL_FULL,
+                )
+                names = db_api.get_bfi_matching_fn_pat(
+                    specific_backup_id=sb_id,
+                    fn_pat=fn_pat,
+                    cls_entity=BackupFileInformation,
+                    detail=SELECTION_DETAIL_NAMES,
+                )
+                assert names
+                assert all(isinstance(n, BackupFileName) for n in names)
+                assert [n.path for n in names] == [f.path for f in full]
+                assert [n.nc_path_without_root for n in names] == [
+                    f.nc_path_without_root for f in full
+                ]
+        with pytest.raises(ValueError, match="Unknown selection detail"):
+            db_api.get_bfi_matching_fn_pat(
+                specific_backup_id=sb_ids[0], fn_pat="*", detail="test-unknown"
+            )
+    finally:
+        close_db_api()
 
 
 def test_list_names_only_skips_failed_file(env):

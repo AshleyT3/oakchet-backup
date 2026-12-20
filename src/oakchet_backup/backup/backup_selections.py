@@ -43,6 +43,7 @@ from .backup_core import (
     BackupInformationDatabase,
 )
 from .backup_core import BackupFileInformation
+from .backup_constants import SELECTION_DETAIL_FULL
 
 DEFAULT_PLATFORM_EXCLUDE = {
     "Windows": {
@@ -219,10 +220,10 @@ def parse_storage_def_specifiers_patterns(
 
 def get_specific_backup_selections(
     sel_info_list: list[StorageSelectionInfo],
-    resolve_backing: bool = True,
+    detail: str = SELECTION_DETAIL_FULL,
 ) -> list[list[SpecificBackupSelection]]:
-    """resolve_backing False selects file names only: it skips finding which
-    backup holds each unchanged file's data, which restore and verify need.
+    """detail is how much of each selected file to get (SELECTION_DETAIL_*).
+    Restore and verify need SELECTION_DETAIL_FULL.
     """
     result: list[list[SpecificBackupSelection]] = []
     history_dict: dict[str, BackupInformationDatabase] = {}
@@ -304,7 +305,7 @@ def get_specific_backup_selections(
 
                 list_sel_fi = specific_backup_sel.specific_backup_info.get_bfi_matching_fnpat(
                     normcase_pattern=sp.normcase_pattern,
-                    resolve_backing=resolve_backing,
+                    detail=detail,
                 )
 
                 # For each matching specific backup file info, if it has not already
@@ -408,7 +409,7 @@ def user_specifiers_to_selections(
     specifiers: list[str],
     no_selections_ok: bool = False,
     use_default_selections: bool = False,
-    resolve_backing: bool = True,
+    detail: str = SELECTION_DETAIL_FULL,
 ) -> list[list[SpecificBackupSelection]]:
 
     # Get selection information from all specifiers.
@@ -430,7 +431,7 @@ def user_specifiers_to_selections(
 
     # Get selections using selection information.
     sbs_list_list = get_specific_backup_selections(
-        sel_info_list, resolve_backing=resolve_backing
+        sel_info_list, detail=detail
     )
 
     if not no_selections_ok:

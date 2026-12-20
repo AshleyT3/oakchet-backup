@@ -34,6 +34,14 @@ BACKUP_OPERATION_NAME_BACKUP = "Backup"
 BACKUP_OPERATION_NAME_RESTORE = "Restore"
 BACKUP_OPERATION_NAME_VERIFY = "Verify"
 
+# How much of each selected file to get. The same rows are selected at every
+# level; only what is built from each row differs.
+#   FULL: complete file information, including which backup holds the data of
+#         an unchanged file (restore, verify, list --check-data).
+#   NAMES: path, and whether the file was backed up or unchanged (list).
+SELECTION_DETAIL_FULL = "full"
+SELECTION_DETAIL_NAMES = "names"
+
 BACKUP_PIPE_CMD_COMPRESSION_VIA_PIPE_ABORT = "CompViaPipe=False"
 BACKUP_PIPE_CMD_COMPRESSION_VIA_PIPE_BEGIN = "CompViaPipe=True"
 

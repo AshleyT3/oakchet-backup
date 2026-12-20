@@ -45,6 +45,41 @@ def split_path_root(path) -> tuple[str, str]:
     return path_root, path_without_root
 
 
+class BackupFileName:
+    """A selected file at selection detail SELECTION_DETAIL_NAMES: its path, and
+    whether it was backed up or unchanged. Much cheaper to create than
+    BackupFileInformationEntity, which matters when listing millions of files.
+    """
+
+    __slots__ = ("bfi_id", "sb_id", "path", "is_successful", "is_unchanged_since_last")
+
+    def __init__(
+        self,
+        bfi_id: int,
+        sb_id: int,
+        path: str,
+        is_successful: bool,
+        is_unchanged_since_last: bool,
+    ):
+        self.bfi_id = bfi_id
+        self.sb_id = sb_id
+        self.path = path
+        self.is_successful = is_successful
+        self.is_unchanged_since_last = is_unchanged_since_last
+
+    @property
+    def nc_path(self):
+        return os.path.normcase(self.path)
+
+    @property
+    def path_without_root(self):
+        return split_path_root(self.path)[1]
+
+    @property
+    def nc_path_without_root(self):
+        return os.path.normcase(self.path_without_root)
+
+
 class BackupFileInformationEntity(FileInformation):
     def __init__(
         self,

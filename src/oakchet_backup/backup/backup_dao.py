@@ -32,6 +32,7 @@ from .constants import *
 from .exception import *
 from .backup_entities import (
     BackupFileInformationEntity,
+    BackupFileName,
     BackupInformationDatabaseEntity,
     SpecificBackupInformationEntity,
     is_bfi_modiifed,
@@ -265,18 +266,18 @@ class SpecificBackupInformation(SpecificBackupInformationEntity):
     def get_bfi_matching_fnpat(
         self,
         normcase_pattern: str,
-        resolve_backing: bool = True,
-    ) -> list[BackupFileInformation]:
+        detail: str = SELECTION_DETAIL_FULL,
+    ) -> list[Union[BackupFileInformation, BackupFileName]]:
 
-        if not resolve_backing:
-            # Names only: unchanged files are returned without their backing
-            # information, so they are not cached in all_file_info.
+        if detail != SELECTION_DETAIL_FULL:
+            # Less than full detail (e.g., names only) is not cached in
+            # all_file_info, which holds complete file information.
             db_api = get_db_api(db_file_path=self.backup_database_file_path)
             return db_api.get_bfi_matching_fn_pat(
                 specific_backup_id=self.sbi_id,
                 fn_pat=normcase_pattern,
                 cls_entity=BackupFileInformation,
-                resolve_backing=False,
+                detail=detail,
             )
 
         nc_path_to_fi_dict: dict[str, BackupFileInformation] = {}

@@ -18,6 +18,7 @@ from tabulate import tabulate
 
 from atbu.common.exception import InvalidStateError, LockError, exc_to_string
 from .constants import CONFIG_SECTION_STORAGE_DEFINITION_SPECIFIER_PREFIX
+from .backup_constants import SELECTION_DETAIL_FULL, SELECTION_DETAIL_NAMES
 from .backup_selections import (
     SpecificBackupSelection,
     get_storage_defintions_from_sbs_list_list,
@@ -88,7 +89,9 @@ def handle_list(args):
         sbs_list_list = user_specifiers_to_selections(
             specifiers=specifiers,
             no_selections_ok=True,
-            resolve_backing=args.check_data,
+            detail=(
+                SELECTION_DETAIL_FULL if args.check_data else SELECTION_DETAIL_NAMES
+            ),
         )
 
         headers = [
