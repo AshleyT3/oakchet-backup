@@ -28,6 +28,18 @@ from .backup_core import StorageDefinition
 
 NO_HOST_NAME_SHOWN = "-"
 
+# File lines per log record. Each log record goes through the logging queue,
+# so one record per line is slow for a large list (F28).
+FILE_LINES_PER_LOG_RECORD = 1000
+
+
+def _get_file_line_records(paths: list[str]) -> list[str]:
+    """The file lines, joined into one string per log record."""
+    return [
+        "\n".join(f"    {path}" for path in paths[i : i + FILE_LINES_PER_LOG_RECORD])
+        for i in range(0, len(paths), FILE_LINES_PER_LOG_RECORD)
+    ]
+
 
 def _get_backup_line_columns(
     sbs: SpecificBackupSelection, show_sources: int
@@ -126,8 +138,8 @@ def handle_list(args):
                     )
                 logging.info(f"  {backup_line}")
                 list_fi_sorted = sorted(sbi.selected_fi.values(), key=lambda fi: fi.path)
-                for sb_fi in list_fi_sorted:
-                    logging.info(f"    {sb_fi.path}")
+                for record in _get_file_line_records([fi.path for fi in list_fi_sorted]):
+                    logging.info(record)
     except LockError as ex:
         logging.debug(exc_to_string(ex=ex))
         logging.error(
