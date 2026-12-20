@@ -1973,6 +1973,8 @@ class Backup:
         source_file_info_list: list[BackupFileInformation],
         storage_def: StorageDefinition,
         is_dryrun: bool,
+        host_name: str = None,
+        source_paths: list[str] = None,
     ) -> None:
         self.is_dryrun = is_dryrun
         if not source_file_info_list or not isinstance(source_file_info_list, list):
@@ -2037,6 +2039,8 @@ class Backup:
             backup_start_time_utc=self.backup_start_time_utc,
             object_name_hash_salt=self._object_name_hash_salt,
             backup_type=self._backup_type,
+            host_name=host_name,
+            source_paths=source_paths,
         )
 
         self._unchanged_skipped_files: list[BackupFileInformation] = []

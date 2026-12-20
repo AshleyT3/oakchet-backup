@@ -26,6 +26,44 @@ from .backup_selections import (
 from .backup_core import StorageDefinition
 
 
+NO_HOST_NAME_SHOWN = "-"
+
+
+def _get_backup_line_columns(
+    sbs: SpecificBackupSelection, show_sources: int
+) -> list[str]:
+    """The backup name, then (unless show_sources is 0) the machine name and up
+    to show_sources of the backup's sources (F29, F30).
+    """
+    columns = [sbs.specific_backup_name]
+    if show_sources == 0:
+        return columns
+    sbi = sbs.specific_backup_info
+    columns.append(sbi.host_name if sbi.host_name else NO_HOST_NAME_SHOWN)
+    source_paths = sbi.get_display_source_paths()
+    shown = [f"'{source_path}'" for source_path in source_paths[:show_sources]]
+    not_shown_count = len(source_paths) - len(shown)
+    if not_shown_count > 0:
+        shown.append(f"(+{not_shown_count} more)")
+    columns.append(" ".join(shown))
+    return columns
+
+
+def _get_backup_lines(
+    sbs_list: list[SpecificBackupSelection], show_sources: int
+) -> list[str]:
+    """One line per backup, its columns lined up."""
+    rows = [_get_backup_line_columns(sbs, show_sources) for sbs in sbs_list]
+    if not rows:
+        return []
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
+    lines = []
+    for row in rows:
+        padded = [column.ljust(width) for column, width in zip(row, widths)]
+        lines.append("  ".join(padded + row[len(widths):]).rstrip())
+    return lines
+
+
 def handle_list(args):
     logging.debug(f"handle_list")
 
@@ -69,9 +107,11 @@ def handle_list(args):
 
         for sbs_list in sbs_list_list:  # pylint: disable=not-an-iterable
             storage_def_name = None
-            for sbi in sbs_list:
-                if sbi.specific_backup_info is None:
-                    continue
+            sbs_list = [sbi for sbi in sbs_list if sbi.specific_backup_info is not None]
+            backup_lines = _get_backup_lines(
+                sbs_list=sbs_list, show_sources=args.show_sources
+            )
+            for sbi, backup_line in zip(sbs_list, backup_lines):
                 if not storage_def_name:
                     storage_def_name = sbi.storage_def_name
                     logging.info(
@@ -82,7 +122,7 @@ def handle_list(args):
                         f"Expected entire list to belong to the same storage def "
                         f"'{storage_def_name}'"
                     )
-                logging.info(f"  {sbi.specific_backup_name}")
+                logging.info(f"  {backup_line}")
                 list_fi_sorted = sorted(sbi.selected_fi.values(), key=lambda fi: fi.path)
                 for sb_fi in list_fi_sorted:
                     logging.info(f"    {sb_fi.path}")

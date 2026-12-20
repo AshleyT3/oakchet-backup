@@ -152,11 +152,14 @@ def test_history_without_destination_id_gets_it_on_next_backup(tmp_path: Path):
         env, ["backup", str(source_dir), str(dest_dir), "--full", "--unprotected-key"]
     )
     assert returncode == 0, output
-    # Make the history as it was at schema version 0.04, before IDs were stored.
+    # Make the history as it was at schema version 0.04, before IDs (0.05) and
+    # host names and sources (0.06) were stored.
     history_path = dest_dir / ".oakchet" / "backup" / "history" / "test-dest.atbuinf"
     conn = sqlite3.connect(history_path)
     try:
         conn.execute("ALTER TABLE backups DROP COLUMN storage_def_id")
+        conn.execute("ALTER TABLE specific_backups DROP COLUMN host_name")
+        conn.execute("ALTER TABLE specific_backups DROP COLUMN source_paths")
         conn.execute("UPDATE backup_db SET version='0.04'")
         conn.commit()
     finally:
@@ -174,5 +177,5 @@ def test_history_without_destination_id_gets_it_on_next_backup(tmp_path: Path):
         backup_count = conn.execute("SELECT COUNT(*) FROM specific_backups").fetchone()[0]
     finally:
         conn.close()
-    assert version == "0.05"
+    assert version == "0.06"
     assert backup_count == 2

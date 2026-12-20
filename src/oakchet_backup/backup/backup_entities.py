@@ -224,6 +224,8 @@ class SpecificBackupInformationEntity:
         object_name_hash_salt: bytes = None,
         backup_type: str = None,
         sbi_id: int = None,
+        host_name: str = None,
+        source_paths: list[str] = None,
     ):
         self.backup_start_time_utc = backup_start_time_utc
         self.backup_database_file_path = backup_database_file_path
@@ -232,6 +234,11 @@ class SpecificBackupInformationEntity:
         self.object_name_hash_salt = object_name_hash_salt
         self.backup_type = backup_type
         self.sbi_id = sbi_id
+        # The machine the backup was made from, None if not saved (F30).
+        self.host_name = host_name
+        # The sources given for the backup, absolute, in command-line order.
+        # None for backups made before they were saved (F29).
+        self.source_paths = source_paths
         self.all_file_info: list[BackupFileInformationEntityT] = None
 
     def get_backup_start_time_stamp_utc(self):

@@ -214,6 +214,8 @@ class SpecificBackupInformation(SpecificBackupInformationEntity):
         object_name_hash_salt: bytes = None,
         backup_type: str = None,
         sbi_id: int = None,
+        host_name: str = None,
+        source_paths: list[str] = None,
     ):
         super().__init__(
             backup_database_file_path=backup_database_file_path,
@@ -223,7 +225,25 @@ class SpecificBackupInformation(SpecificBackupInformationEntity):
             object_name_hash_salt=object_name_hash_salt,
             backup_type=backup_type,
             sbi_id=sbi_id,
+            host_name=host_name,
+            source_paths=source_paths,
         )
+
+    def get_display_source_paths(self) -> list[str]:
+        """Returns the sources of this backup, the first one first (F29).
+
+        For a backup made after its sources were saved, these are the sources
+        in command-line order. For an older backup, these are the source roots
+        of its files, the one with the most files first.
+        """
+        if self.source_paths is not None:
+            return list(self.source_paths)
+        db_api = get_db_api(db_file_path=self.backup_database_file_path)
+        path_counts = db_api.get_specific_backup_discovery_paths(
+            specific_backup_id=self.sbi_id
+        )
+        path_counts.sort(key=lambda pc: (-pc[1], os.path.normcase(pc[0])))
+        return [path for path, _ in path_counts]
 
     def insert_into_db(
         self,
@@ -238,6 +258,8 @@ class SpecificBackupInformation(SpecificBackupInformationEntity):
             backup_start_time_utc=self.backup_start_time_utc.isoformat(timespec="seconds"),
             object_name_hash_salt=self.object_name_hash_salt,
             backup_type=self.backup_type,
+            host_name=self.host_name,
+            source_paths=self.source_paths,
         )
 
     def get_bfi_matching_fnpat(

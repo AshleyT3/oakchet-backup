@@ -31,6 +31,8 @@ def _make_history_at_0_04(path: Path):
     conn = sqlite3.connect(path)
     try:
         conn.execute("ALTER TABLE backups DROP COLUMN storage_def_id")
+        conn.execute("ALTER TABLE specific_backups DROP COLUMN host_name")
+        conn.execute("ALTER TABLE specific_backups DROP COLUMN source_paths")
         conn.execute("UPDATE backup_db SET version='0.04'")
         conn.commit()
     finally:

@@ -525,6 +525,18 @@ extra_help_subjects = {
 console_formatter = logging.Formatter("%(asctime)-15s %(threadName)s %(message)s")
 
 
+def _non_negative_int(value: str) -> int:
+    try:
+        result = int(value)
+    except ValueError:
+        result = -1
+    if result < 0:
+        raise argparse.ArgumentTypeError(
+            f"'{value}' is not a whole number of 0 or more."
+        )
+    return result
+
+
 def create_argparse():
     #
     # Root parser
@@ -933,6 +945,22 @@ encryption key or password is used. Anyone who can read the destination can read
 files. Cannot be used with --prompt, --unprotected-key or --keyring.
 """,
     )
+    host_name_group = parser_backup.add_mutually_exclusive_group()
+    host_name_group.add_argument(
+        "--host-name",
+        metavar="<label>",
+        help=f"""Save this label with the backup instead of this machine's name. By default, the
+machine's name is saved, and '{ATBU_PROGRAM_NAME} list' shows it for each backup.
+""",
+    )
+    host_name_group.add_argument(
+        "--no-host-name",
+        action="store_true",
+        default=False,
+        help="""Do not save this machine's name with the backup. The machine's name is saved in
+the backup history, which is also kept in the destination (possibly a cloud destination).
+""",
+    )
     parser_backup.set_defaults(func=handle_backup)
 
     #
@@ -1085,6 +1113,16 @@ Examples:
         From the last backup to storage:my_cloud_backup, list all files
         In this case, storage:my_cloud_backup is a cloud backup.
 To learn more about specifying a storage definitions, backups, and files, see '{ATBU_PROGRAM_NAME} help specifiers'
+""",
+    )
+    parser_list.add_argument(
+        "--show-sources",
+        metavar="<n>",
+        type=_non_negative_int,
+        default=1,
+        help="""For each backup listed, the number of its sources to show after the machine name.
+0 shows only the backup names. The default is 1: the first source given to the backup (for
+backups made before sources were saved, the one with the most files).
 """,
     )
     parser_list.set_defaults(func=handle_list)

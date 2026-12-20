@@ -15,6 +15,7 @@ r"""Backup-related command line handlers.
 """
 
 import os
+import socket
 from pathlib import Path
 import logging
 from typing import Union
@@ -511,7 +512,32 @@ def handle_backup(args):
     dest_location: str = args.dest_storage_specifier
     exclude_patterns: list[str] = args.exclude
 
+    # The machine name saved with the backup and shown by list (F30).
+    if args.no_host_name:
+        host_name = None
+    elif args.host_name is not None:
+        host_name = args.host_name.strip()
+        if not host_name:
+            raise InvalidCommandLineArgument(
+                "The --host-name label cannot be empty. "
+                "To save no machine name, use --no-host-name."
+            )
+    else:
+        host_name = socket.gethostname()
+
+    # The sources as given, for list (F29): absolute, in command-line order,
+    # each only once.
+    source_paths: list[str] = []
+    for source_location in source_locations:
+        source_path = os.path.abspath(source_location)
+        if all(
+            os.path.normcase(source_path) != os.path.normcase(sp)
+            for sp in source_paths
+        ):
+            source_paths.append(source_path)
+
     logging.debug(f"Backup type: {backup_type}")
+    logging.debug(f"Host name: {host_name}")
     logging.debug(f"Source locations: {source_locations}")
     logging.debug(f"Dest location: {dest_location}")
     logging.debug(f"Exclude patterns: {exclude_patterns}")
@@ -618,6 +644,8 @@ def handle_backup(args):
                 source_file_info_list=file_info_list,
                 storage_def=storage_def,
                 is_dryrun=is_dryrun,
+                host_name=host_name,
+                source_paths=source_paths,
             ) as backup:
                 backup.backup_files()
 

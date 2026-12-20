@@ -192,6 +192,13 @@ The following displays information about the backup history for D:\\MyBackupDire
 
 The above indicates a backup occurred on May, 27, 2022 at around 6:12AM UTC.
 
+Newer releases also show, after each backup name, the name of the machine the backup was made
+from and the first source given to the backup, for example
+``MyBackupDirectory-20240220-150728  mach1  'C:\MyData'``. Use ``--show-sources <n>`` to show up
+to n sources, or ``--show-sources 0`` to show only the backup names. A backup made before the
+machine name was saved shows ``-`` instead, with the source that has the most files. See the
+backup command's ``--host-name`` and ``--no-host-name`` options to save a different label or none.
+
 The following command shows what was backed up in that backup...
 
 ``atbu list D:\MyBackupDirectory backup:MyBackupDirectory-20220527-061212 files:*``

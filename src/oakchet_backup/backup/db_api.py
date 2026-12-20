@@ -19,6 +19,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
+import json
 import logging
 import os
 import re
@@ -55,7 +56,7 @@ WHERE sb.backups_id = ? AND sb.id = ?
 
     sbi_select_qry2 = """
 SELECT sb.id, sb.backups_id, sb.name, sb.backup_start_time_utc,
-sb.object_name_hash_salt, sb.backup_type
+sb.object_name_hash_salt, sb.backup_type, sb.host_name, sb.source_paths
 FROM specific_backups sb
 ORDER BY sb.backup_start_time_utc;
 """
@@ -68,8 +69,19 @@ ORDER BY backup_start_time_utc DESC
 
     sbi_insert_qry = """
 INSERT INTO specific_backups
-(backups_id, name, backup_start_time_utc, object_name_hash_salt, backup_type)
-VALUES (?, ?, ?, ?, ?)
+(backups_id, name, backup_start_time_utc, object_name_hash_salt, backup_type,
+host_name, source_paths)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+"""
+
+    # The source roots of one backup's files, with the count of files under
+    # each. Used for backups made before their sources were stored (F29).
+    sbi_discovery_paths_select_qry = """
+SELECT pv.path, COUNT(*)
+FROM backup_file_info bfi
+INNER JOIN path_values pv ON bfi.discovery_path_value_id = pv.id
+WHERE bfi.specific_backup_id = ?
+GROUP BY bfi.discovery_path_value_id
 """
 
     bfi_select_qry1 = """
@@ -562,6 +574,14 @@ def schema_setup_v0_05(db: DbInterface):
     db.execute("ALTER TABLE backups ADD COLUMN storage_def_id TEXT;")
 
 
+def schema_setup_v0_06(db: DbInterface):
+    # The name of the machine a backup was made from (F30), and the sources
+    # given for it, in command-line order, as a JSON list (F29). NULL for
+    # backups made before this version, or when no host name was saved.
+    db.execute("ALTER TABLE specific_backups ADD COLUMN host_name TEXT;")
+    db.execute("ALTER TABLE specific_backups ADD COLUMN source_paths TEXT;")
+
+
 @dataclass
 class DbSchemaSetupStep:
     version: str
@@ -593,7 +613,8 @@ CREATE TRIGGER IF NOT EXISTS create_backup_file_info_trigger BEFORE INSERT ON ba
         ),
         DbSchemaSetupStep(version="0.03", step_work=schema_setup_v0_03),
         DbSchemaSetupStep(version="0.04", step_work=schema_setup_v0_04),
-        DbSchemaSetupStep(version=VERSION, step_work=schema_setup_v0_05),
+        DbSchemaSetupStep(version="0.05", step_work=schema_setup_v0_05),
+        DbSchemaSetupStep(version=VERSION, step_work=schema_setup_v0_06),
     ]
 
     def __init__(self):
@@ -955,7 +976,7 @@ class DbAppApi:
         result = dict[str, SpecificBackupInformationEntityT]()
         for row in c:
             # pylint: disable=line-too-long
-            # (1, 1, 'abc-20240820-064641', '2024-08-20 06:46:41+00:00', b'...', 'full')
+            # (1, 1, 'abc-20240820-064641', '2024-08-20 06:46:41+00:00', b'...', 'full', 'mach1', '["c:\\\\src"]')
             specific_backup_name = row[2]
             result[specific_backup_name] = cls_entity(
                 backup_database_file_path=backup_database_file_path,
@@ -965,8 +986,23 @@ class DbAppApi:
                 object_name_hash_salt=row[4],
                 backup_type=row[5],
                 sbi_id=row[0],
+                host_name=row[6],
+                source_paths=None if row[7] is None else json.loads(row[7]),
             )
         return result
+
+    def get_specific_backup_discovery_paths(
+        self,
+        specific_backup_id: int,
+    ) -> list[tuple[str, int]]:
+        """Returns (source root, file count) for each source root of the files
+        in a specific backup, in no particular order.
+        """
+        c: sqlite3.Cursor = self.db.execute(
+            DbQueryStrings.sbi_discovery_paths_select_qry,
+            (specific_backup_id,),
+        )
+        return [(row[0], row[1]) for row in c]
 
     def _db_row_to_bfi(
         self,
@@ -1320,6 +1356,8 @@ class DbAppApi:
         backup_start_time_utc,
         object_name_hash_salt,
         backup_type,
+        host_name: str = None,
+        source_paths: list[str] = None,
     ) -> int:
         c = self.db.execute(
             DbQueryStrings.sbi_insert_qry,
@@ -1329,6 +1367,8 @@ class DbAppApi:
                 backup_start_time_utc,
                 object_name_hash_salt,
                 backup_type,
+                host_name,
+                None if source_paths is None else json.dumps(source_paths),
             ),
         )
         return c.lastrowid
