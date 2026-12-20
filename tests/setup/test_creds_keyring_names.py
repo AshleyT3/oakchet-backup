@@ -268,6 +268,9 @@ def test_import_keyring_dest_no_missing_storage_secret_message(
     )
     capsys.readouterr()
     caplog.clear()
+    # The expected message is INFO. Without this, it is captured only when
+    # tests/pytest.ini (log_cli_level = INFO) is the config pytest uses.
+    caplog.set_level(logging.INFO)
 
     _run_creds(monkeypatch, ["import", str(dest_dir), str(export_file), "--force"])
 
