@@ -234,3 +234,14 @@ class OsStatError(BackupException):
     def __init__(self, message: str = None, cause=None):
         self._cause = cause
         super().__init__(message=message, cause=cause)
+
+
+class WorkerProcessError(BackupException):
+    """Stands in for an exception a worker process cannot send back to the
+    main process because it cannot be pickled. The message holds the original
+    exception's type name and message. The worker logs the original exception,
+    with its traceback, before sending this one.
+    """
+    def __init__(self, message: str = None, cause=None):
+        self._cause = cause
+        super().__init__(message=message, cause=cause)

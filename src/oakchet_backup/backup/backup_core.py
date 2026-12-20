@@ -31,6 +31,7 @@ from pathlib import Path
 from io import SEEK_SET
 import multiprocessing
 from multiprocessing.managers import SyncManager
+from multiprocessing.reduction import ForkingPickler
 from concurrent import futures
 from concurrent.futures import (
     ALL_COMPLETED,
@@ -1942,6 +1943,22 @@ def is_qualified_for_operation(wi: BackupPipelineWorkItem):
     return wi.is_qualified
 
 
+def picklable_exception(ex: Exception) -> Exception:
+    """Return ex, or a WorkerProcessError in its place if ex cannot be pickled.
+    The work item returning from a worker process is pickled, so an exception
+    it holds must be picklable. Some cannot be: Azure SDK errors, for example,
+    keep their traceback in an attribute. Without this, the main process sees
+    only "cannot pickle 'traceback' object" instead of the real error.
+    """
+    if ex is None:
+        return None
+    try:
+        ForkingPickler.dumps(ex)
+        return ex
+    except Exception:
+        return WorkerProcessError(message=f"{type(ex).__name__}: {ex}")
+
+
 def run_operation_stage(wi: BackupPipelineWorkItem):
     if wi.operation_runner is None:
         raise InvalidStateError(f"The operation runner is None.")
@@ -1953,6 +1970,7 @@ def run_operation_stage(wi: BackupPipelineWorkItem):
     # future was as shown tuple[file_info,Exception].
     # TODO: This can be changed given 'wi' is passed in.
     fi, ex = operation_runner.run(wi)
+    ex = picklable_exception(ex)
     fi.exception = ex
     wi.file_info = fi
     if isinstance(ex, Exception):
