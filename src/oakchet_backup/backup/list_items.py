@@ -74,7 +74,9 @@ def handle_list(args):
     sbs_list_list: list[list[SpecificBackupSelection]] = None
     try:
         sbs_list_list = user_specifiers_to_selections(
-            specifiers=specifiers, no_selections_ok=True
+            specifiers=specifiers,
+            no_selections_ok=True,
+            resolve_backing=args.check_data,
         )
 
         headers = [

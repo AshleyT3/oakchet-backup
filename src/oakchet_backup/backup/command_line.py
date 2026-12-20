@@ -1125,6 +1125,14 @@ To learn more about specifying a storage definitions, backups, and files, see '{
 backups made before sources were saved, the one with the most files).
 """,
     )
+    parser_list.add_argument(
+        "--check-data",
+        action="store_true",
+        help="""Also check, for each file listed, that the backup history shows which backup
+holds its data (for a file unchanged since an earlier backup, that earlier backup).
+This is slower on a large history. Restore and verify always do this check.
+""",
+    )
     parser_list.set_defaults(func=handle_list)
 
     #

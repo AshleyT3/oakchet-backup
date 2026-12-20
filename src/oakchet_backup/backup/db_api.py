@@ -1306,6 +1306,7 @@ class DbAppApi:
         specific_backup_id: int,
         fn_pat: str,
         cls_entity: BackupFileInformationEntityT = BackupFileInformationEntity,
+        resolve_backing: bool = True,
     ) -> list[BackupFileInformationEntityT]:
         sql_args = (specific_backup_id,)
         fn_pat = fn_pat.strip()
@@ -1337,6 +1338,16 @@ class DbAppApi:
         for row in c:
             bfi = self._db_row_to_bfi(row, cls_entity)
             bfi_list.append(bfi)
+
+        if not resolve_backing:
+            # Names only (e.g., list): skip finding which backup holds each
+            # unchanged file's data. Keep only the files this backup has:
+            # backed up by it, or unchanged since an earlier backup.
+            bfi_list = [
+                b for b in bfi_list if b.is_successful or b.is_unchanged_since_last
+            ]
+            bfi_list.sort(key=lambda b: b.nc_path)
+            return bfi_list
 
         bir = BackupInfoRetriever(db_api=self, cls_entity=cls_entity)
         bir.populate_backup_info(

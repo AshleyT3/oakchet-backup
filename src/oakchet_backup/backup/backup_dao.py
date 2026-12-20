@@ -265,7 +265,19 @@ class SpecificBackupInformation(SpecificBackupInformationEntity):
     def get_bfi_matching_fnpat(
         self,
         normcase_pattern: str,
+        resolve_backing: bool = True,
     ) -> list[BackupFileInformation]:
+
+        if not resolve_backing:
+            # Names only: unchanged files are returned without their backing
+            # information, so they are not cached in all_file_info.
+            db_api = get_db_api(db_file_path=self.backup_database_file_path)
+            return db_api.get_bfi_matching_fn_pat(
+                specific_backup_id=self.sbi_id,
+                fn_pat=normcase_pattern,
+                cls_entity=BackupFileInformation,
+                resolve_backing=False,
+            )
 
         nc_path_to_fi_dict: dict[str, BackupFileInformation] = {}
         if self.all_file_info is not None:
