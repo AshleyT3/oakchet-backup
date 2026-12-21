@@ -48,7 +48,7 @@ copyright = '2022, 2023, Ashley R. Thomas'
 author = 'Ashley R. Thomas'
 
 # The full version, including alpha/beta/rc tags
-release = '0.1.00'
+release = '0.2.00'
 
 
 # -- General configuration ---------------------------------------------------
