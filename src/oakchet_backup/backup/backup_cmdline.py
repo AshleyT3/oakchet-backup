@@ -646,6 +646,7 @@ def handle_backup(args):
                 is_dryrun=is_dryrun,
                 host_name=host_name,
                 source_paths=source_paths,
+                upload_full_history=getattr(args, "upload_full_history", False),
             ) as backup:
                 backup.backup_files()
 

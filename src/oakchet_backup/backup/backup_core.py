@@ -1993,6 +1993,7 @@ class Backup:
         is_dryrun: bool,
         host_name: str = None,
         source_paths: list[str] = None,
+        upload_full_history: bool = False,
     ) -> None:
         self.is_dryrun = is_dryrun
         if not source_file_info_list or not isinstance(source_file_info_list, list):
@@ -2007,6 +2008,7 @@ class Backup:
         self._compression_settings = compression_settings
         self._temp_dir = None  # Created below, see the compression stage.
         self._sneaky_corruption_detection = sneaky_corruption_detection
+        self._upload_full_history = upload_full_history
         self._source_files = source_file_info_list
         self._object_name_hash_salt = os.urandom(32)
         self.backup_start_time_utc = None
@@ -2664,6 +2666,19 @@ class Backup:
             return
 
         backup_start_time_stamp = self.final_results.get_backup_start_time_stamp_utc()
+        # Each backup stores its history slice. The full history is stored only
+        # when asked for, or when the slice was not stored, so this backup's
+        # history is always in the backup storage.
+        is_slice_stored = self._store_history_slice(
+            backup_start_time_stamp=backup_start_time_stamp
+        )
+        if not self._upload_full_history and is_slice_stored:
+            return
+        if not is_slice_stored:
+            logging.warning(
+                f"WARNING: The history slice was not stored, storing the full "
+                f"backup history instead."
+            )
         # Store backup information with backup storage using a generic
         # prefix BACKUP_INFO_STORAGE_PREFIX, where it will be renamed as
         # needed during recovery. The date/time stamp derives from the
@@ -2676,12 +2691,12 @@ class Backup:
             ),
             description="all backup history information",
         )
-        self._store_history_slice(backup_start_time_stamp=backup_start_time_stamp)
 
-    def _store_history_slice(self, backup_start_time_stamp: str):
+    def _store_history_slice(self, backup_start_time_stamp: str) -> bool:
         """Store the history slice of this backup (F1): the history of this
         backup alone, including the rows holding the data of its unchanged and
-        duplicate files (see history_slices.py).
+        duplicate files (see history_slices.py). Returns True if successful,
+        else False, with the error logged and added to the anomalies.
         """
         # Imported here: history_slices imports backup_dao, as this module does.
         from .history_slices import create_history_slice
@@ -2704,10 +2719,10 @@ class Backup:
                 self.anomalies.append(
                     BackupAnomaly(kind=ANOMALY_KIND_EXCEPTION, exception=ex, message=msg)
                 )
-                return
+                return False
             finally:
                 close_db_api()
-            self._store_history_file(
+            return self._store_history_file(
                 path=slice_path,
                 storage_object_name=storage_object_name,
                 description="this backup's history slice",

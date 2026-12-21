@@ -905,6 +905,15 @@ is {HISTORY_COPIES_TO_KEEP_DEFAULT}. Copies made before a history schema upgrade
 """,
     )
     parser_backup.add_argument(
+        "--upload-full-history",
+        action="store_true",
+        default=False,
+        help=f"""Also store the full backup history in the backup storage. Each backup always stores
+the history of that backup alone (a history slice), which '{ATBU_PROGRAM_NAME} recover' merges. The
+full history is stored only with this option, or when the slice could not be stored.
+""",
+    )
+    parser_backup.add_argument(
         "--prompt",
         action="store_true",
         default=False,

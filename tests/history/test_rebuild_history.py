@@ -74,8 +74,9 @@ def fixture_backed_up_dest(tmp_path: Path):
     )
     assert returncode == 0, output
     shutil.rmtree(dest_dir / ".oakchet" / "backup" / "history")
-    # Stored full history copies (zz-backup-info-*) and slices (zx-backup-info-*).
-    shutil.rmtree(dest_dir / "zz")
+    # Stored history slices (zx-backup-info-*). Full history copies
+    # (zz-backup-info-*) are stored only with --upload-full-history.
+    assert not (dest_dir / "zz").exists()
     shutil.rmtree(dest_dir / "zx")
     return source_dir, dest_dir, run_atbu
 

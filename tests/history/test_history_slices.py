@@ -71,13 +71,16 @@ def fixture_env(tmp_path: Path):
     close_db_api()
 
 
-def _make_three_backups(run_atbu, source_dir: Path, dest_dir: Path):
+def _make_three_backups(run_atbu, source_dir: Path, dest_dir: Path, *backup_args):
     """Backup 1 has files 1, 2 and 3. Backup 2 changes file 2 and adds file 4.
     Backup 3 adds a copy of file 1 (a duplicate) and changes nothing else, so
-    each of its files has its data in backup 1 or 2.
+    each of its files has its data in backup 1 or 2. Each backup is given
+    backup_args.
     """
     def backup(*extra_args):
-        run_atbu(["backup", str(source_dir), str(dest_dir), "--no-hints", *extra_args])
+        run_atbu(
+            ["backup", str(source_dir), str(dest_dir), "--no-hints", *extra_args, *backup_args]
+        )
 
     backup("--full", "--unprotected-key")
     time.sleep(1.1)  # Backup names have one-second resolution.
@@ -217,18 +220,24 @@ def test_slice_of_first_backup_and_errors(env):
     assert not missing_path.exists()
 
 
-def test_backup_stores_slice(env):
-    """Each backup stores its history slice, named by its start time, as well
-    as the full history.
+@pytest.mark.parametrize("upload_full_history", [False, True])
+def test_backup_stores_slice(env, upload_full_history):
+    """Each backup stores its history slice, named by its start time. The full
+    history is stored as well only with --upload-full-history.
     """
     source_dir, dest_dir, run_atbu = env
-    _make_three_backups(run_atbu, source_dir, dest_dir)
+    backup_args = ["--upload-full-history"] if upload_full_history else []
+    _make_three_backups(run_atbu, source_dir, dest_dir, *backup_args)
     backup_names = _get_backup_names(_get_history_path(dest_dir))
     stamps = [name[-len("YYYYMMDD-HHMMSS") :] for name in backup_names]
 
-    for prefix in ["zx-backup-info", "zz-backup-info"]:
+    for prefix, is_stored in [
+        ("zx-backup-info", True),
+        ("zz-backup-info", upload_full_history),
+    ]:
         stored = sorted(p.name for p in dest_dir.glob(f"*/{prefix}-*.atbuinf"))
-        assert stored == [f"{prefix}-{stamp}.atbuinf" for stamp in stamps]
+        expected = [f"{prefix}-{stamp}.atbuinf" for stamp in stamps]
+        assert stored == (expected if is_stored else [])
 
 
 def _get_history_content(db_path: Path, base_name: str = None) -> tuple[list, list]:
@@ -405,11 +414,12 @@ def test_merge_refusals_leave_history_unchanged(sliced):
 
 @pytest.fixture(name="recover_env")
 def fixture_recover_env(env):
-    """Three backups. The original history is kept aside, then the local
-    history is deleted, as before a recover.
+    """Three backups, each storing the full history as well as its slice. The
+    original history is kept aside, then the local history is deleted, as
+    before a recover.
     """
     source_dir, dest_dir, run_atbu = env
-    _make_three_backups(run_atbu, source_dir, dest_dir)
+    _make_three_backups(run_atbu, source_dir, dest_dir, "--upload-full-history")
     history_path = _get_history_path(dest_dir)
     original = dest_dir.parent / "test-original-history.atbuinf"
     shutil.copy2(history_path, original)
@@ -530,7 +540,12 @@ def test_recover_warns_of_backup_missing_from_history(env):
     source_dir, dest_dir, run_atbu = env
 
     def backup(*extra_args):
-        run_atbu(["backup", str(source_dir), str(dest_dir), "--no-hints", *extra_args])
+        run_atbu(
+            [
+                "backup", str(source_dir), str(dest_dir), "--no-hints",
+                "--upload-full-history", *extra_args,
+            ]
+        )
 
     backup("--full", "--unprotected-key")
     history_path = _get_history_path(dest_dir)

@@ -62,7 +62,11 @@ def test_recover_ignores_objects_named_like_the_destination(tmp_path: Path):
     (source_dir / "test-file.txt").write_bytes(b"test data")
     dest_dir = tmp_path / "test-dest"
     returncode, output = _run_atbu(
-        env, ["backup", str(source_dir), str(dest_dir), "--full", "--unprotected-key"]
+        env,
+        [
+            "backup", str(source_dir), str(dest_dir), "--full", "--unprotected-key",
+            "--upload-full-history",
+        ],
     )
     assert returncode == 0, output
     # A backed up file is stored under a hash-based name, which can start with

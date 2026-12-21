@@ -18,6 +18,8 @@ from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from oakchet_backup.backup.backup_constants import BACKUP_OPERATION_NAME_BACKUP
 from oakchet_backup.backup.backup_core import (
     Backup,
@@ -56,10 +58,14 @@ def test_work_item_exception_fails_successful_file_info(tmp_path: Path):
     assert len(anomalies) == 1
 
 
-def test_backup_history_db_failure_is_reported(tmp_path: Path):
-    # The backup of the backup history file fails in its BackupFile stage, which
-    # records the exception in the file info and work item, not as a Future
-    # exception.
+def _create_history_db_backup(
+    tmp_path: Path, upload_full_history: bool, is_slice_stored: bool
+) -> tuple[Backup, list[BackupPipelineWorkItem], list[str]]:
+    """A Backup with only the attributes used by _backup_history_db. Each
+    submitted full history upload fails in its BackupFile stage, which records
+    the exception in the file info and work item, not as a Future exception.
+    The history slice (tested elsewhere) is only recorded.
+    """
     submitted_wi: list[BackupPipelineWorkItem] = []
 
     def submit(wi: BackupPipelineWorkItem):
@@ -71,10 +77,16 @@ def test_backup_history_db_failure_is_reported(tmp_path: Path):
         f.set_result(wi)
         return f
 
-    # Only the attributes used by _backup_history_db are set.
+    slice_stamps: list[str] = []
+
+    def store_history_slice(backup_start_time_stamp: str) -> bool:
+        slice_stamps.append(backup_start_time_stamp)
+        return is_slice_stored
+
     backup = Backup.__new__(Backup)
     backup.is_dryrun = False
     backup.anomalies = []
+    backup._upload_full_history = upload_full_history
     backup._storage_def = SimpleNamespace(storage_persisted_backup_info=True)
     backup._backup_history = SimpleNamespace(
         primary_db_full_path=tmp_path / "test-history.atbuinf"
@@ -83,16 +95,43 @@ def test_backup_history_db_failure_is_reported(tmp_path: Path):
         get_backup_start_time_stamp_utc=lambda: "20220101-000000"
     )
     backup._subprocess_pipeline = SimpleNamespace(submit=submit)
-    # The history slice (tested elsewhere) is only recorded here.
-    slice_stamps = []
-    backup._store_history_slice = lambda backup_start_time_stamp: slice_stamps.append(
-        backup_start_time_stamp
+    backup._store_history_slice = store_history_slice
+    return backup, submitted_wi, slice_stamps
+
+
+def test_backup_history_db_failure_is_reported(tmp_path: Path):
+    backup, submitted_wi, slice_stamps = _create_history_db_backup(
+        tmp_path, upload_full_history=True, is_slice_stored=True
     )
 
     backup._backup_history_db()
 
+    assert slice_stamps == ["20220101-000000"]
     assert len(submitted_wi) == 1
+    assert submitted_wi[0].file_info.storage_object_name == (
+        "zz-backup-info-20220101-000000.atbuinf"
+    )
     assert len(backup.anomalies) == 1
     assert isinstance(backup.anomalies[0].exception, RuntimeError)
-    # The slice is still stored after the full history failed.
+
+
+@pytest.mark.parametrize(
+    "upload_full_history, is_slice_stored, is_full_history_stored",
+    [
+        (False, True, False),
+        (False, False, True),
+        (True, True, True),
+        (True, False, True),
+    ],
+)
+def test_full_history_stored_if_asked_or_slice_not_stored(
+    tmp_path: Path, upload_full_history, is_slice_stored, is_full_history_stored
+):
+    backup, submitted_wi, slice_stamps = _create_history_db_backup(
+        tmp_path, upload_full_history, is_slice_stored
+    )
+
+    backup._backup_history_db()
+
     assert slice_stamps == ["20220101-000000"]
+    assert len(submitted_wi) == (1 if is_full_history_stored else 0)
