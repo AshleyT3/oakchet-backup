@@ -479,3 +479,85 @@ def test_recover_with_missing_slice(recover_env):
     restore_dir = dest_dir.parent / "test-restore"
     run_atbu(["restore", str(dest_dir), "backup:last", "files:*", str(restore_dir)])
     assert len([p for p in restore_dir.rglob("*") if p.is_file()]) == 5
+
+
+def _get_stamp(name: str) -> str:
+    return Path(name).stem[-len("YYYYMMDD-HHMMSS") :]
+
+
+def test_recover_restores_only_newest_full_copy(recover_env):
+    dest_dir, run_atbu, history_path, original = recover_env
+    full_copies = _get_stored(dest_dir, "zz-backup-info")
+    assert len(full_copies) == 3
+
+    output = run_atbu(["recover", str(dest_dir), "--no-prompt"])
+
+    assert f"object name .... {full_copies[-1].name}" in output, output
+    for p in full_copies[:-1]:
+        assert p.name not in output, output
+    for p in _get_stored(dest_dir, "zx-backup-info"):
+        assert f"object name .... {p.name}" in output, output
+    assert "History slices merged: 0" in output, output
+    assert "is not in the recovered history" not in output, output
+    assert len(list(history_path.parent.glob(f"{history_path.stem}-*.atbuinf"))) == 1
+    assert _get_history_content(history_path) == _get_history_content(original)
+
+
+def test_recover_skips_unreadable_full_copy(recover_env):
+    """The newest full copy is damaged: the next older one is restored, and
+    backup 3's slice is merged into it.
+    """
+    dest_dir, run_atbu, history_path, original = recover_env
+    full_copies = _get_stored(dest_dir, "zz-backup-info")
+    data = bytearray(full_copies[-1].read_bytes())
+    data[len(data) // 2] ^= 0xFF  # Test data: one damaged byte.
+    full_copies[-1].write_bytes(bytes(data))
+
+    output = run_atbu(["recover", str(dest_dir), "--no-prompt"])
+
+    assert f"'{full_copies[-1].name}' could not be restored or read" in output, output
+    assert f"object name .... {full_copies[-2].name}" in output, output
+    assert full_copies[0].name not in output, output
+    assert "History slices merged: 1" in output, output
+    assert _get_history_content(history_path) == _get_history_content(original)
+
+
+def test_recover_warns_of_backup_missing_from_history(env):
+    """Backup 3 is made with the history from before backup 2, so the newest
+    full copy lacks backup 2. With backup 2's slice missing too (as for a
+    backup made before slices existed), recover names backup 2 as missing.
+    """
+    source_dir, dest_dir, run_atbu = env
+
+    def backup(*extra_args):
+        run_atbu(["backup", str(source_dir), str(dest_dir), "--no-hints", *extra_args])
+
+    backup("--full", "--unprotected-key")
+    history_path = _get_history_path(dest_dir)
+    history_1 = dest_dir.parent / "test-history-1.atbuinf"
+    shutil.copy2(history_path, history_1)
+    time.sleep(1.1)
+    (source_dir / "test-file-2.txt").write_bytes(b"test data 2 changed")
+    backup("--ih")
+    close_db_api()
+    shutil.copy2(history_1, history_path)
+    time.sleep(1.1)
+    (source_dir / "test-file-4.txt").write_bytes(b"test data 4")
+    backup("--ih")
+    b1, b3 = _get_backup_names(history_path)
+    full_copies = _get_stored(dest_dir, "zz-backup-info")
+    b2_stamp = _get_stamp(full_copies[1].name)
+    assert b2_stamp not in (_get_stamp(b1), _get_stamp(b3))
+    _get_stored(dest_dir, "zx-backup-info")[1].unlink()
+    close_db_api()
+    shutil.rmtree(history_path.parent)
+
+    output = run_atbu(["recover", str(dest_dir), "--no-prompt"])
+
+    assert _get_backup_names(history_path) == [b1, b3]
+    assert output.count("is not in the recovered history") == 1, output
+    base_name = b1[: -len("-YYYYMMDD-HHMMSS")]
+    assert (
+        f"The backup '{base_name}-{b2_stamp}' is not in the recovered history. "
+        f"Its stored history ({full_copies[1].name}) was not used"
+    ) in output, output

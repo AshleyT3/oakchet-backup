@@ -17,10 +17,10 @@ r"""Recover-related command line handlers.
 from concurrent.futures import Future
 from concurrent import futures
 from concurrent.futures import ALL_COMPLETED
-import glob
 import os
 import logging
 from pathlib import Path
+import re
 import shutil
 from shutil import copy2
 import tempfile
@@ -63,9 +63,7 @@ from .backup_core import (
     file_operation_future_result,
     BackupPipelineWorkItem,
     is_qualified_for_operation,
-    remove_timestamp_from_backupinfo_filename,
     run_operation_stage,
-    sort_backup_info_filename_list,
 )
 from .backup_dao import close_db_api_for_file, rename_backup_information
 from .db_api import DbAppApi
@@ -107,8 +105,6 @@ listed above. If you are uncertain, you may want to backup those files before pr
             print("The recovery will be aborted.")
             return
 
-    recovered_backup_info: list[str] = []
-    recovered_slices: list[Path] = []
     anomalies: list[BackupAnomaly] = []
     # The temp directories are on the same drive as backup_info_dir, so that
     # each restored file can be moved into place (see RestoreFile).
@@ -118,87 +114,162 @@ listed above. If you are uncertain, you may want to backup those files before pr
         tempfile.mkdtemp(prefix=f"{TEMP_NAME_PREFIX}recslices_", dir=backup_info_dir)
     )
     try:
-        _restore_backup_info_objects(
+        _recover_backup_info(
             sd=sd,
             backup_info_dir=backup_info_dir,
             slices_dir=slices_dir,
             anomalies=anomalies,
-            recovered_backup_info=recovered_backup_info,
-            recovered_slices=recovered_slices,
-        )
-        _finish_backup_info_recovery(
-            sd=sd,
-            storage_def_name=storage_def_name,
-            backup_info_dir=backup_info_dir,
-            recovered_backup_info=recovered_backup_info,
-            recovered_slices=recovered_slices,
         )
     finally:
         shutil.rmtree(slices_dir, ignore_errors=True)
 
 
-def _restore_backup_info_objects(
+# <prefix>-<backup start time YYYYMMDD-HHMMSS>.atbuinf
+_RE_STORED_HISTORY_STAMP = re.compile(
+    rf"-(\d{{8}}-\d{{6}}){re.escape(BACKUP_INFO_EXTENSION)}$", re.IGNORECASE
+)
+
+
+def _get_stored_history_stamp(object_name: str) -> str:
+    """The backup start time in a stored history object's name, or None."""
+    m = _RE_STORED_HISTORY_STAMP.search(object_name)
+    return m.group(1) if m else None
+
+
+def _get_stored_history_objects(container, prefix: str) -> list:
+    """The stored history objects with the prefix, oldest backup first. Objects
+    whose name has no backup start time are left out.
+    """
+    objects = []
+    for bio in container.list_objects(prefix=prefix):
+        if _get_stored_history_stamp(bio.name) is None:
+            logging.info(f"Skipping a stored object with no backup time: {bio.name}")
+            continue
+        objects.append(bio)
+    return sorted(objects, key=lambda bio: _get_stored_history_stamp(bio.name))
+
+
+def _recover_backup_info(
     sd: StorageDefinition,
     backup_info_dir: Path,
     slices_dir: Path,
     anomalies: list[BackupAnomaly],
-    recovered_backup_info: list[str],
-    recovered_slices: list[Path],
 ):
-    """Restore the stored full history copies into backup_info_dir, named
-    <storage definition name>-<timestamp>.atbuinf, and the stored history
-    slices into slices_dir, under their stored names.
+    """Restore the newest stored full history copy and all stored history
+    slices, then merge into the history the slices of the backups that copy
+    does not have. An older full copy is restored only if the newer ones
+    cannot be restored or read.
     """
+    storage_def_name = sd.storage_def_name
+    logging.info(f"Restoring backup information...")
+    interface = sd.create_storage_interface()
+    c = interface.get_container(container_name=sd.container_name)
+    # Backup information is stored with a generic name. Only that name
+    # is searched: other objects, such as backed up files, can have
+    # names starting with the storage definition name.
+    full_copies = _get_stored_history_objects(c, BACKUP_INFO_STORAGE_PREFIX)
+    slices = _get_stored_history_objects(c, BACKUP_INFO_SLICE_STORAGE_PREFIX)
+
+    restore_paths = {slices_dir / str(bio.name): bio for bio in slices}
+    restored: list[Path] = []
+    full_copy_path = None
+    for bio in reversed(full_copies):
+        # Upon recovery, replace the generic portion with the specific
+        # storage definition name.
+        restore_path = backup_info_dir / (
+            storage_def_name + bio.name.lower()[len(BACKUP_INFO_STORAGE_PREFIX) :]
+        )
+        restore_paths[restore_path] = bio
+        restored.extend(
+            _restore_objects(
+                sd=sd,
+                backup_info_dir=backup_info_dir,
+                restore_paths=restore_paths,
+                anomalies=anomalies,
+            )
+        )
+        restore_paths = {}
+        if restore_path in restored and _prepare_full_copy(
+            full_copy_path=restore_path, storage_def_name=storage_def_name
+        ):
+            full_copy_path = restore_path
+            break
+        logging.warning(
+            f"WARNING: The full history copy '{bio.name}' could not be restored or "
+            f"read. An older copy, if any, is tried next."
+        )
+    # With no full copies stored, the slices are not restored yet.
+    restored.extend(
+        _restore_objects(
+            sd=sd,
+            backup_info_dir=backup_info_dir,
+            restore_paths=restore_paths,
+            anomalies=anomalies,
+        )
+    )
+    recovered_slices = [p for p in restored if p.parent == slices_dir]
+
+    history_path = backup_info_dir / f"{storage_def_name}{BACKUP_INFO_EXTENSION}"
+    if full_copy_path is not None:
+        logging.info(f"Copying the most recent backup information...")
+        logging.info(f"  {full_copy_path}")
+        logging.info(f"...to...")
+        logging.info(f"  {history_path}")
+        copy2(src=full_copy_path, dst=history_path)
+        logging.info(f"Most recent backup information restored.")
+    elif recovered_slices:
+        logging.info(f"No full backup history copy found, starting a new history:")
+        logging.info(f"  {history_path}")
+        DbAppApi.create_new_db(
+            new_db_file_path=history_path,
+            backup_base_name=storage_def_name,
+            overwrite=True,
+            storage_def_id=sd.storage_def_id,
+        ).close()
+    else:
+        raise BackupInformationRecoveryFailed(
+            f"No backup history was found in the backup storage of '{storage_def_name}'."
+        )
+    _merge_recovered_slices(history_path=history_path, slice_paths=recovered_slices)
+    _warn_of_missing_backups(
+        history_path=history_path,
+        storage_def_name=storage_def_name,
+        stored_names=[str(bio.name) for bio in full_copies + slices],
+    )
+
+
+def _restore_objects(
+    sd: StorageDefinition,
+    backup_info_dir: Path,
+    restore_paths: dict,
+    anomalies: list[BackupAnomaly],
+) -> list[Path]:
+    """Restore each stored object (restore_paths value) to its path (key).
+    Returns the paths restored successfully.
+    """
+    if not restore_paths:
+        return []
+    restored: list[Path] = []
     sp: MultiprocessingPipeline = None
     try:
         with tempfile.TemporaryDirectory(
             prefix=f"{TEMP_NAME_PREFIX}rectmp_", dir=backup_info_dir
         ) as temp_dir:
-            logging.info(f"Restoring backup information...")
-            interface = sd.create_storage_interface()
-            c = interface.get_container(container_name=sd.container_name)
             restore_file_list: list[RestoreFile] = []
-            # Backup information is stored with a generic name. Only that name
-            # is searched: other objects, such as backed up files, can have
-            # names starting with the storage definition name.
-            backup_info_objects = c.list_objects(prefix=BACKUP_INFO_STORAGE_PREFIX)
-            for bio in backup_info_objects:
-                # Upon recovery, replace the generic portion with the specific
-                # storage definition name.
-                restore_name = (
-                    sd.storage_def_name
-                    + bio.name.lower()[len(BACKUP_INFO_STORAGE_PREFIX) :]
-                )
-                print("Building file information for storage objects...")
+            print("Building file information for storage objects...")
+            for restore_path, bio in restore_paths.items():
                 print(f"    object name .... {bio.name}")
-                print(f"    restore name ... {restore_name}")
-                fi_bi = BackupFileInformation(path=str(backup_info_dir / bio.name))
+                print(f"    restore name ... {restore_path.name}")
+                fi_bi = BackupFileInformation(path=str(restore_path.parent / bio.name))
                 fi_bi.implicit_refresh_allowed = False
                 fi_bi.populate_from_header = True
                 fi_bi.size_in_bytes = bio.size  # Use storage size until header read.
-                fi_bi.restore_path_override = str(backup_info_dir / restore_name)
-                fi_bi.storage_object_name = str(bio.name)
-                restore_file_bi = RestoreFile(
-                    file_info=fi_bi,
-                    dest_root_location=str(backup_info_dir),
-                    allow_overwrite=True,
-                    storage_def=sd,
-                    temp_dir=temp_dir,
-                )
-                restore_file_list.append(restore_file_bi)
-            for bio in c.list_objects(prefix=BACKUP_INFO_SLICE_STORAGE_PREFIX):
-                print("Building file information for storage objects...")
-                print(f"    object name .... {bio.name}")
-                fi_bi = BackupFileInformation(path=str(slices_dir / bio.name))
-                fi_bi.implicit_refresh_allowed = False
-                fi_bi.populate_from_header = True
-                fi_bi.size_in_bytes = bio.size  # Use storage size until header read.
-                fi_bi.restore_path_override = str(slices_dir / bio.name)
+                fi_bi.restore_path_override = str(restore_path)
                 fi_bi.storage_object_name = str(bio.name)
                 restore_file_list.append(
                     RestoreFile(
                         file_info=fi_bi,
-                        dest_root_location=str(slices_dir),
+                        dest_root_location=str(restore_path.parent),
                         allow_overwrite=True,
                         storage_def=sd,
                         temp_dir=temp_dir,
@@ -250,10 +321,7 @@ def _restore_backup_info_objects(
                 )
                 if fi is not None and fi.is_successful:
                     logging.info(f"Successfully restored {fi.path}")
-                    if Path(fi.restore_path_override).parent == slices_dir:
-                        recovered_slices.append(Path(fi.restore_path_override))
-                    else:
-                        recovered_backup_info.append(fi.restore_path_override)
+                    restored.append(Path(fi.restore_path_override))
     except Exception as ex:
         msg = f"Unhandled exception: {exc_to_string(ex)}"
         logging.error(msg)
@@ -268,67 +336,34 @@ def _restore_backup_info_objects(
         if sp is not None:
             sp.shutdown()
             anomalies.extend(sp.anomalies)
+    return restored
 
 
-def _finish_backup_info_recovery(
-    sd: StorageDefinition,
-    storage_def_name: str,
-    backup_info_dir: Path,
-    recovered_backup_info: list[str],
-    recovered_slices: list[Path],
-):
-    """Make the history from the newest restored full history copy, if any,
-    then merge into it the restored history slices of the backups that copy
-    does not have.
+def _prepare_full_copy(full_copy_path: Path, storage_def_name: str) -> bool:
+    """Rename the backup stored in a restored full history copy to the name the
+    backup is now known by. Returns False if the copy cannot be read.
     """
     # The backup information may have been stored under another storage
     # definition name, such as before an import under a new name. Each file's
     # stored backup name must match the name the file is now known by.
-    for backup_info_path in recovered_backup_info:
+    try:
         old_backup_base_name = rename_backup_information(
-            db_file_path=backup_info_path,
+            db_file_path=full_copy_path,
             new_backup_base_name=storage_def_name,
         )
-        if old_backup_base_name != storage_def_name:
-            logging.info(
-                f"Renamed the backup from '{old_backup_base_name}' "
-                f"to '{storage_def_name}':"
-            )
-            logging.info(f"  {backup_info_path}")
-    existing_backup_info_pat = (
-        backup_info_dir / f"{storage_def_name}*{BACKUP_INFO_EXTENSION}"
-    )
-    existing_backup_info = glob.glob(pathname=str(existing_backup_info_pat))
-    existing_backup_info = sort_backup_info_filename_list(
-        filename_list=existing_backup_info
-    )
-    history_path = backup_info_dir / f"{storage_def_name}{BACKUP_INFO_EXTENSION}"
-    if existing_backup_info:
-        newest_backup_info = existing_backup_info[-1]
-        newest_backup_info_wo_stamp = remove_timestamp_from_backupinfo_filename(
-            filename=newest_backup_info
+    except Exception as ex:
+        logging.warning(
+            f"WARNING: The full history copy '{full_copy_path}' could not be read: "
+            f"{exc_to_string(ex)}"
         )
-        logging.info(f"Copying the most recent backup information...")
-        logging.info(f"  {newest_backup_info}")
-        logging.info(f"...to...")
-        logging.info(f"  {newest_backup_info_wo_stamp}")
-        copy2(src=newest_backup_info, dst=newest_backup_info_wo_stamp)
-        logging.info(f"Most recent backup information restored.")
-        history_path = Path(newest_backup_info_wo_stamp)
-    elif recovered_slices:
-        logging.info(f"No full backup history copy found, starting a new history:")
-        logging.info(f"  {history_path}")
-        DbAppApi.create_new_db(
-            new_db_file_path=history_path,
-            backup_base_name=storage_def_name,
-            overwrite=True,
-            storage_def_id=sd.storage_def_id,
-        ).close()
-    else:
-        raise BackupInformationRecoveryFailed(
-            f"No backup history was found in the backup storage of '{storage_def_name}'."
+        return False
+    if old_backup_base_name != storage_def_name:
+        logging.info(
+            f"Renamed the backup from '{old_backup_base_name}' "
+            f"to '{storage_def_name}':"
         )
-    _merge_recovered_slices(history_path=history_path, slice_paths=recovered_slices)
+        logging.info(f"  {full_copy_path}")
+    return True
 
 
 def _get_backup_names(history_path: Path) -> list[str]:
@@ -373,6 +408,31 @@ def _merge_recovered_slices(history_path: Path, slice_paths: list[Path]):
             f"WARNING: The history of backup '{name}' is partial: neither a full "
             f"history copy nor its own history slice was recovered. It has only "
             f"the files later backups need for restores."
+        )
+
+
+def _warn_of_missing_backups(
+    history_path: Path, storage_def_name: str, stored_names: list[str]
+):
+    """Warn of each backup that has a stored history (a full history copy or a
+    slice, named by the backup's start time) but is not in the recovered
+    history. For example, a backup recorded in a different history than the
+    one in the newest full copy, and stored before history slices existed.
+    """
+    history_stamps = {
+        name[-len("YYYYMMDD-HHMMSS") :] for name in _get_backup_names(history_path)
+    }
+    missing: dict[str, list[str]] = {}
+    for name in stored_names:
+        stamp = _get_stored_history_stamp(name)
+        if stamp not in history_stamps:
+            missing.setdefault(stamp, []).append(name)
+    for stamp, names in sorted(missing.items()):
+        logging.warning(
+            f"WARNING: The backup '{storage_def_name}-{stamp}' is not in the "
+            f"recovered history. Its stored history ({', '.join(names)}) was not "
+            f"used: recover uses the newest readable full history copy and the "
+            f"history slices. Its backed up files are still in the backup storage."
         )
 
 
