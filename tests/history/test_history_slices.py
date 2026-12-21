@@ -211,3 +211,17 @@ def test_slice_of_first_backup_and_errors(env):
     with pytest.raises(BackupInformationError, match="was not found"):
         create_history_slice(history_path, "test-no-such-backup", missing_path)
     assert not missing_path.exists()
+
+
+def test_backup_stores_slice(env):
+    """Each backup stores its history slice, named by its start time, as well
+    as the full history.
+    """
+    source_dir, dest_dir, run_atbu = env
+    _make_three_backups(run_atbu, source_dir, dest_dir)
+    backup_names = _get_backup_names(_get_history_path(dest_dir))
+    stamps = [name[-len("YYYYMMDD-HHMMSS") :] for name in backup_names]
+
+    for prefix in ["zx-backup-info", "zz-backup-info"]:
+        stored = sorted(p.name for p in dest_dir.glob(f"*/{prefix}-*.atbuinf"))
+        assert stored == [f"{prefix}-{stamp}.atbuinf" for stamp in stamps]

@@ -74,7 +74,9 @@ def fixture_backed_up_dest(tmp_path: Path):
     )
     assert returncode == 0, output
     shutil.rmtree(dest_dir / ".oakchet" / "backup" / "history")
+    # Stored full history copies (zz-backup-info-*) and slices (zx-backup-info-*).
     shutil.rmtree(dest_dir / "zz")
+    shutil.rmtree(dest_dir / "zx")
     return source_dir, dest_dir, run_atbu
 
 
@@ -275,3 +277,23 @@ def test_rebuild_history_refuses_config_of_another_folder(tmp_path: Path, backed
     # The destination the configuration belongs to is untouched.
     assert _get_backup_files(dest_dir) == backup_files
     assert not (dest_dir / ".oakchet" / "backup" / "history").exists()
+
+
+def test_rebuild_history_warns_of_stored_slices(backed_up_dest):
+    """A stored history slice (zx-backup-info-*) is history 'recover' can use,
+    so rebuild-history warns about it as it does about stored full copies.
+    """
+    _, dest_dir, run_atbu = backed_up_dest
+    returncode, output = run_atbu(["rebuild-history", str(dest_dir)])
+    assert returncode == 0, output
+    assert "holds stored copies of the backup history" not in output, output
+    shutil.rmtree(dest_dir / ".oakchet" / "backup" / "history")
+    slice_dir = dest_dir / "zx"
+    slice_dir.mkdir()
+    # Test data only: the name is what matters here.
+    (slice_dir / "zx-backup-info-20250101-000000.atbuinf").write_bytes(b"test slice")
+
+    returncode, output = run_atbu(["rebuild-history", str(dest_dir)])
+
+    assert returncode == 0, output
+    assert "holds stored copies of the backup history" in output, output

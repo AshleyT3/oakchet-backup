@@ -17,6 +17,9 @@ r"""Backup core constants.
 from .constants import *
 
 BACKUP_INFO_STORAGE_PREFIX = f"zz-backup-info"
+# A history slice stored after each backup: the history of that one backup
+# (see history_slices.py).
+BACKUP_INFO_SLICE_STORAGE_PREFIX = f"zx-backup-info"
 
 BACKUP_INFO_EXTENSION = f".{ATBU_ACRONYM}inf"
 BACKUP_INFO_TEMP_EXTENSION = f".{ATBU_ACRONYM}inf.tmp"

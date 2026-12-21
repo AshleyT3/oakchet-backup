@@ -83,9 +83,16 @@ def test_backup_history_db_failure_is_reported(tmp_path: Path):
         get_backup_start_time_stamp_utc=lambda: "20220101-000000"
     )
     backup._subprocess_pipeline = SimpleNamespace(submit=submit)
+    # The history slice (tested elsewhere) is only recorded here.
+    slice_stamps = []
+    backup._store_history_slice = lambda backup_start_time_stamp: slice_stamps.append(
+        backup_start_time_stamp
+    )
 
     backup._backup_history_db()
 
     assert len(submitted_wi) == 1
     assert len(backup.anomalies) == 1
     assert isinstance(backup.anomalies[0].exception, RuntimeError)
+    # The slice is still stored after the full history failed.
+    assert slice_stamps == ["20220101-000000"]

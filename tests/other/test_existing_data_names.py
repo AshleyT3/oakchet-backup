@@ -49,6 +49,7 @@ from oakchet_backup.backup import (
         (backup_constants, "BACKUP_INFO_EXTENSION", ".atbuinf"),
         (backup_constants, "BACKUP_INFO_TEMP_EXTENSION", ".atbuinf.tmp"),
         (backup_constants, "BACKUP_INFO_STORAGE_PREFIX", "zz-backup-info"),
+        (backup_constants, "BACKUP_INFO_SLICE_STORAGE_PREFIX", "zx-backup-info"),
         (backup_constants, "BACKUP_DATABASE_DEFAULT_NAME", "ATBU Backup Information"),
         # Persistent file information next to users' files.
         (constants, "ATBU_PERSISTENT_INFO_EXTENSION", ".atbu"),

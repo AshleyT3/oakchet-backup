@@ -2663,30 +2663,69 @@ class Backup:
             logging.info(f"*** Dry run, not storing backup information to backup.")
             return
 
-        logging.info(
-            f"Backing up all history information: '{self._backup_history.primary_db_full_path}' ..."
-        )
-
-        #
-        # Save backup information to the backup storage.
-        #
-        fi_backup_info = BackupFileInformation(
-            path=str(self._backup_history.primary_db_full_path),
-        )
-
-        #
-        # Create a storage object name for the backup information.
-        # It will be BackupName-YYYYMMDD-HHMMSS.atbuinf where the date/time
-        # stamp derives from the specific backup start time.
-        #
         backup_start_time_stamp = self.final_results.get_backup_start_time_stamp_utc()
         # Store backup information with backup storage using a generic
         # prefix BACKUP_INFO_STORAGE_PREFIX, where it will be renamed as
-        # needed during recovery.
-        fi_backup_info.storage_object_name = (
-            f"{BACKUP_INFO_STORAGE_PREFIX}-"
+        # needed during recovery. The date/time stamp derives from the
+        # specific backup start time.
+        self._store_history_file(
+            path=self._backup_history.primary_db_full_path,
+            storage_object_name=(
+                f"{BACKUP_INFO_STORAGE_PREFIX}-"
+                f"{backup_start_time_stamp}{BACKUP_INFO_EXTENSION}"
+            ),
+            description="all backup history information",
+        )
+        self._store_history_slice(backup_start_time_stamp=backup_start_time_stamp)
+
+    def _store_history_slice(self, backup_start_time_stamp: str):
+        """Store the history slice of this backup (F1): the history of this
+        backup alone, including the rows holding the data of its unchanged and
+        duplicate files (see history_slices.py).
+        """
+        # Imported here: history_slices imports backup_dao, as this module does.
+        from .history_slices import create_history_slice
+
+        storage_object_name = (
+            f"{BACKUP_INFO_SLICE_STORAGE_PREFIX}-"
             f"{backup_start_time_stamp}{BACKUP_INFO_EXTENSION}"
         )
+        with tempfile.TemporaryDirectory(prefix=f"{TEMP_NAME_PREFIX}slice_") as temp_dir:
+            slice_path = Path(temp_dir) / storage_object_name
+            try:
+                create_history_slice(
+                    history_path=self._backup_history.primary_db_full_path,
+                    specific_backup_name=self._specific_backup_name,
+                    slice_path=slice_path,
+                )
+            except Exception as ex:
+                msg = f"Failed to create the backup history slice: {exc_to_string(ex)}"
+                logging.error(msg)
+                self.anomalies.append(
+                    BackupAnomaly(kind=ANOMALY_KIND_EXCEPTION, exception=ex, message=msg)
+                )
+                return
+            finally:
+                close_db_api()
+            self._store_history_file(
+                path=slice_path,
+                storage_object_name=storage_object_name,
+                description="this backup's history slice",
+            )
+
+    def _store_history_file(
+        self,
+        path: Union[str, Path],
+        storage_object_name: str,
+        description: str,
+    ) -> bool:
+        """Back up the history file at path to the backup storage as
+        storage_object_name. Returns True if successful, else False, with the
+        error logged and added to the anomalies.
+        """
+        logging.info(f"Backing up {description}: '{path}' ...")
+        fi_backup_info = BackupFileInformation(path=str(path))
+        fi_backup_info.storage_object_name = storage_object_name
 
         f = self._subprocess_pipeline.submit(
             BackupPipelineWorkItem(
@@ -2705,7 +2744,7 @@ class Backup:
                     message=msg,
                 )
             )
-            return
+            return False
         done, not_done = futures.wait(fs=set([f]), return_when=ALL_COMPLETED)
         if len(done) != 1 or f not in done:
             msg = (
@@ -2720,7 +2759,7 @@ class Backup:
                     message=msg,
                 )
             )
-            return
+            return False
         # Evaluate the result as for any other file. Besides a Future exception,
         # the backup can fail with its exception in the work item or file info.
         fi_result = file_operation_future_result(
@@ -2730,12 +2769,10 @@ class Backup:
         )
         if fi_result is None or not fi_result.is_successful:
             # The error was logged and added to the anomalies.
-            return
+            return False
 
-        logging.info(
-            f"All backup history information successfully backed up: "
-            f"{fi_backup_info.path}"
-        )
+        logging.info(f"Successfully backed up {description}: {fi_backup_info.path}")
+        return True
 
     def _delete_incomplete_backup_files(self):
         # Delete files left incomplete by an earlier backup that was interrupted,

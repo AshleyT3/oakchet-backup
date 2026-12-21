@@ -59,6 +59,7 @@ from .constants import (
 )
 from .backup_constants import (
     BACKUP_INFO_EXTENSION,
+    BACKUP_INFO_SLICE_STORAGE_PREFIX,
     BACKUP_INFO_STORAGE_PREFIX,
     BACKUP_INFO_TIME_STAMP_FORMAT,
 )
@@ -573,9 +574,11 @@ def handle_rebuild_history(args):
 
     with atbu_cfg.access_process_lock():
         _raise_if_history_exists(atbu_cfg=atbu_cfg, storage_def_name=storage_def_name)
-        stored_history = list(
-            Path(dest_dir).glob(f"*/{BACKUP_INFO_STORAGE_PREFIX}*{BACKUP_INFO_EXTENSION}")
-        )
+        stored_history = [
+            p
+            for prefix in [BACKUP_INFO_STORAGE_PREFIX, BACKUP_INFO_SLICE_STORAGE_PREFIX]
+            for p in Path(dest_dir).glob(f"*/{prefix}*{BACKUP_INFO_EXTENSION}")
+        ]
         if len(stored_history) > 0:
             logging.warning(
                 f"WARNING: The destination holds stored copies of the backup history. "
