@@ -20,6 +20,8 @@ from concurrent.futures import ALL_COMPLETED
 import glob
 import os
 import logging
+from pathlib import Path
+import shutil
 from shutil import copy2
 import tempfile
 
@@ -50,6 +52,7 @@ from .config import (
 )
 from .restore import RestoreFile
 from .backup_core import (
+    BACKUP_INFO_SLICE_STORAGE_PREFIX,
     BACKUP_INFO_STORAGE_PREFIX,
     BACKUP_OPERATION_NAME_RESTORE,
     ANOMALY_KIND_UNEXPECTED_STATE,
@@ -64,7 +67,9 @@ from .backup_core import (
     run_operation_stage,
     sort_backup_info_filename_list,
 )
-from .backup_dao import rename_backup_information
+from .backup_dao import close_db_api_for_file, rename_backup_information
+from .db_api import DbAppApi
+from .history_slices import merge_history_slice
 
 
 def handle_restore_backup_info(
@@ -102,12 +107,50 @@ listed above. If you are uncertain, you may want to backup those files before pr
             print("The recovery will be aborted.")
             return
 
-    sp: MultiprocessingPipeline = None
     recovered_backup_info: list[str] = []
+    recovered_slices: list[Path] = []
+    anomalies: list[BackupAnomaly] = []
+    # The temp directories are on the same drive as backup_info_dir, so that
+    # each restored file can be moved into place (see RestoreFile).
+    backup_info_dir.mkdir(parents=True, exist_ok=True)
+    # History slices (F1) are restored here, then merged into the history.
+    slices_dir = Path(
+        tempfile.mkdtemp(prefix=f"{TEMP_NAME_PREFIX}recslices_", dir=backup_info_dir)
+    )
     try:
-        # The temp directory is on the same drive as backup_info_dir, so that
-        # each restored file can be moved into place (see RestoreFile).
-        backup_info_dir.mkdir(parents=True, exist_ok=True)
+        _restore_backup_info_objects(
+            sd=sd,
+            backup_info_dir=backup_info_dir,
+            slices_dir=slices_dir,
+            anomalies=anomalies,
+            recovered_backup_info=recovered_backup_info,
+            recovered_slices=recovered_slices,
+        )
+        _finish_backup_info_recovery(
+            sd=sd,
+            storage_def_name=storage_def_name,
+            backup_info_dir=backup_info_dir,
+            recovered_backup_info=recovered_backup_info,
+            recovered_slices=recovered_slices,
+        )
+    finally:
+        shutil.rmtree(slices_dir, ignore_errors=True)
+
+
+def _restore_backup_info_objects(
+    sd: StorageDefinition,
+    backup_info_dir: Path,
+    slices_dir: Path,
+    anomalies: list[BackupAnomaly],
+    recovered_backup_info: list[str],
+    recovered_slices: list[Path],
+):
+    """Restore the stored full history copies into backup_info_dir, named
+    <storage definition name>-<timestamp>.atbuinf, and the stored history
+    slices into slices_dir, under their stored names.
+    """
+    sp: MultiprocessingPipeline = None
+    try:
         with tempfile.TemporaryDirectory(
             prefix=f"{TEMP_NAME_PREFIX}rectmp_", dir=backup_info_dir
         ) as temp_dir:
@@ -143,7 +186,24 @@ listed above. If you are uncertain, you may want to backup those files before pr
                     temp_dir=temp_dir,
                 )
                 restore_file_list.append(restore_file_bi)
-            anomalies: list[BackupAnomaly] = []
+            for bio in c.list_objects(prefix=BACKUP_INFO_SLICE_STORAGE_PREFIX):
+                print("Building file information for storage objects...")
+                print(f"    object name .... {bio.name}")
+                fi_bi = BackupFileInformation(path=str(slices_dir / bio.name))
+                fi_bi.implicit_refresh_allowed = False
+                fi_bi.populate_from_header = True
+                fi_bi.size_in_bytes = bio.size  # Use storage size until header read.
+                fi_bi.restore_path_override = str(slices_dir / bio.name)
+                fi_bi.storage_object_name = str(bio.name)
+                restore_file_list.append(
+                    RestoreFile(
+                        file_info=fi_bi,
+                        dest_root_location=str(slices_dir),
+                        allow_overwrite=True,
+                        storage_def=sd,
+                        temp_dir=temp_dir,
+                    )
+                )
             sp = MultiprocessingPipeline(
                 name="Recover",
                 max_simultaneous_work_items=min(os.cpu_count() // 2, 15),
@@ -190,7 +250,10 @@ listed above. If you are uncertain, you may want to backup those files before pr
                 )
                 if fi is not None and fi.is_successful:
                     logging.info(f"Successfully restored {fi.path}")
-                    recovered_backup_info.append(fi.restore_path_override)
+                    if Path(fi.restore_path_override).parent == slices_dir:
+                        recovered_slices.append(Path(fi.restore_path_override))
+                    else:
+                        recovered_backup_info.append(fi.restore_path_override)
     except Exception as ex:
         msg = f"Unhandled exception: {exc_to_string(ex)}"
         logging.error(msg)
@@ -205,6 +268,19 @@ listed above. If you are uncertain, you may want to backup those files before pr
         if sp is not None:
             sp.shutdown()
             anomalies.extend(sp.anomalies)
+
+
+def _finish_backup_info_recovery(
+    sd: StorageDefinition,
+    storage_def_name: str,
+    backup_info_dir: Path,
+    recovered_backup_info: list[str],
+    recovered_slices: list[Path],
+):
+    """Make the history from the newest restored full history copy, if any,
+    then merge into it the restored history slices of the backups that copy
+    does not have.
+    """
     # The backup information may have been stored under another storage
     # definition name, such as before an import under a new name. Each file's
     # stored backup name must match the name the file is now known by.
@@ -226,16 +302,78 @@ listed above. If you are uncertain, you may want to backup those files before pr
     existing_backup_info = sort_backup_info_filename_list(
         filename_list=existing_backup_info
     )
-    newest_backup_info = existing_backup_info[-1]
-    newest_backup_info_wo_stamp = remove_timestamp_from_backupinfo_filename(
-        filename=newest_backup_info
-    )
-    logging.info(f"Copying the most recent backup information...")
-    logging.info(f"  {newest_backup_info}")
-    logging.info(f"...to...")
-    logging.info(f"  {newest_backup_info_wo_stamp}")
-    copy2(src=newest_backup_info, dst=newest_backup_info_wo_stamp)
-    logging.info(f"Most recent backup information restored.")
+    history_path = backup_info_dir / f"{storage_def_name}{BACKUP_INFO_EXTENSION}"
+    if existing_backup_info:
+        newest_backup_info = existing_backup_info[-1]
+        newest_backup_info_wo_stamp = remove_timestamp_from_backupinfo_filename(
+            filename=newest_backup_info
+        )
+        logging.info(f"Copying the most recent backup information...")
+        logging.info(f"  {newest_backup_info}")
+        logging.info(f"...to...")
+        logging.info(f"  {newest_backup_info_wo_stamp}")
+        copy2(src=newest_backup_info, dst=newest_backup_info_wo_stamp)
+        logging.info(f"Most recent backup information restored.")
+        history_path = Path(newest_backup_info_wo_stamp)
+    elif recovered_slices:
+        logging.info(f"No full backup history copy found, starting a new history:")
+        logging.info(f"  {history_path}")
+        DbAppApi.create_new_db(
+            new_db_file_path=history_path,
+            backup_base_name=storage_def_name,
+            overwrite=True,
+            storage_def_id=sd.storage_def_id,
+        ).close()
+    else:
+        raise BackupInformationRecoveryFailed(
+            f"No backup history was found in the backup storage of '{storage_def_name}'."
+        )
+    _merge_recovered_slices(history_path=history_path, slice_paths=recovered_slices)
+
+
+def _get_backup_names(history_path: Path) -> list[str]:
+    close_db_api_for_file(db_file_path=history_path)
+    with DbAppApi.open_db(db_file_path=history_path) as db_api:
+        return [
+            row[0]
+            for row in db_api.db.execute(
+                "SELECT name FROM specific_backups ORDER BY backup_start_time_utc;"
+            )
+        ]
+
+
+def _merge_recovered_slices(history_path: Path, slice_paths: list[Path]):
+    """Merge the history slices of backups the history does not have yet.
+    Backups in the history before merging are complete (a full history copy).
+    """
+    if not slice_paths:
+        return
+    complete_names = set(_get_backup_names(history_path))
+    complete_stamps = {name[-len("YYYYMMDD-HHMMSS") :] for name in complete_names}
+    merged = 0
+    for slice_path in sorted(slice_paths, key=lambda p: p.name):
+        # zx-backup-info-<backup start time>.atbuinf
+        stamp = slice_path.name[: -len(BACKUP_INFO_EXTENSION)][-len("YYYYMMDD-HHMMSS") :]
+        if stamp in complete_stamps:
+            continue
+        try:
+            result = merge_history_slice(history_path=history_path, slice_path=slice_path)
+        except Exception as ex:
+            logging.warning(
+                f"WARNING: The history slice '{slice_path.name}' could not be merged "
+                f"and was skipped: {exc_to_string(ex)}"
+            )
+            continue
+        complete_names.add(result.backup_name)
+        merged += 1
+    logging.info(f"History slices merged: {merged}")
+    partial_names = [n for n in _get_backup_names(history_path) if n not in complete_names]
+    for name in partial_names:
+        logging.warning(
+            f"WARNING: The history of backup '{name}' is partial: neither a full "
+            f"history copy nor its own history slice was recovered. It has only "
+            f"the files later backups need for restores."
+        )
 
 
 def handle_recover(args):

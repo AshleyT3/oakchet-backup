@@ -65,6 +65,7 @@ def fixture_env(tmp_path: Path):
             check=False,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
+        return proc.stdout + proc.stderr
 
     yield source_dir, tmp_path / "test-dest", run_atbu
     close_db_api()
@@ -400,3 +401,81 @@ def test_merge_refusals_leave_history_unchanged(sliced):
 
     close_db_api()
     assert target.read_bytes() == before
+
+
+@pytest.fixture(name="recover_env")
+def fixture_recover_env(env):
+    """Three backups. The original history is kept aside, then the local
+    history is deleted, as before a recover.
+    """
+    source_dir, dest_dir, run_atbu = env
+    _make_three_backups(run_atbu, source_dir, dest_dir)
+    history_path = _get_history_path(dest_dir)
+    original = dest_dir.parent / "test-original-history.atbuinf"
+    shutil.copy2(history_path, original)
+    shutil.rmtree(history_path.parent)
+    return dest_dir, run_atbu, history_path, original
+
+
+def _get_stored(dest_dir: Path, prefix: str) -> list[Path]:
+    return sorted(dest_dir.glob(f"*/{prefix}-*.atbuinf"))
+
+
+def test_recover_merges_slices_after_newest_full_copy(recover_env):
+    """With only backup 1's full history copy stored, recover merges the
+    slices of backups 2 and 3, and the history is whole again.
+    """
+    dest_dir, run_atbu, history_path, original = recover_env
+    for p in _get_stored(dest_dir, "zz-backup-info")[1:]:
+        p.unlink()
+
+    output = run_atbu(["recover", str(dest_dir), "--no-prompt"])
+
+    assert "History slices merged: 2" in output, output
+    assert "is partial" not in output, output
+    assert _get_history_content(history_path) == _get_history_content(original)
+    # No slices are left in the history folder.
+    assert not list(history_path.parent.glob("**/zx-*"))
+
+
+def test_recover_from_slices_only(recover_env):
+    dest_dir, run_atbu, history_path, original = recover_env
+    for p in _get_stored(dest_dir, "zz-backup-info"):
+        p.unlink()
+
+    output = run_atbu(["recover", str(dest_dir), "--no-prompt"])
+
+    assert "No full backup history copy found" in output, output
+    assert "History slices merged: 3" in output, output
+    assert _get_history_content(history_path) == _get_history_content(original)
+
+
+def test_recover_with_missing_slice(recover_env):
+    """With no full copies and backup 2's slice missing, backup 2's history is
+    partial (only the rows backup 3 needs), and backup 3 still restores.
+    """
+    dest_dir, run_atbu, history_path, original = recover_env
+    for p in _get_stored(dest_dir, "zz-backup-info"):
+        p.unlink()
+    _get_stored(dest_dir, "zx-backup-info")[1].unlink()
+    b1, b2, b3 = _get_backup_names(original)
+
+    output = run_atbu(["recover", str(dest_dir), "--no-prompt"])
+
+    assert "History slices merged: 2" in output, output
+    assert f"The history of backup '{b2}' is partial" in output, output
+    assert output.count("is partial") == 1, output
+    assert _get_backup_names(history_path) == [b1, b2, b3]
+    recovered_rows = _get_history_content(history_path)[1]
+    original_rows = _get_history_content(original)[1]
+    for name in [b1, b3]:
+        assert [r for r in recovered_rows if r[0] == name] == [
+            r for r in original_rows if r[0] == name
+        ]
+    assert sorted(Path(row[-4]).name for row in _get_file_rows(history_path, b2)) == [
+        "test-file-2.txt",
+        "test-file-4.txt",
+    ]
+    restore_dir = dest_dir.parent / "test-restore"
+    run_atbu(["restore", str(dest_dir), "backup:last", "files:*", str(restore_dir)])
+    assert len([p for p in restore_dir.rglob("*") if p.is_file()]) == 5
