@@ -24,10 +24,6 @@ import threading
 from time import perf_counter
 from typing import Union
 
-from atbu.common.util_helpers import (
-    create_numbered_backup_of_file,
-)
-
 from .constants import *
 from .exception import *
 from .backup_entities import (
@@ -44,6 +40,7 @@ from .db_api import (
     BackupInfoRetriever,
     BackupInfoRetrieverResult,
 )
+from .history_copies import create_history_copy
 
 
 class DetectedFileType(Enum):
@@ -694,10 +691,10 @@ class BackupInformationDatabase(BackupInformationDatabaseEntity):
 
         if create_numbered_backup:
             logging.info(f"Create backup of DB...", extra={"verbosity": 1})
-            db_backup_filename = create_numbered_backup_of_file(
-                path=backup_database_file_path, not_exist_ok=True
+            db_backup_filename = create_history_copy(
+                history_path=backup_database_file_path
             )
-            # None when there is no database yet, so nothing to back up.
+            # None when there is no database yet, or no copies are kept.
             if db_backup_filename is not None:
                 logging.info(f"DB backup created: {db_backup_filename}", extra={"verbosity": 1})
 

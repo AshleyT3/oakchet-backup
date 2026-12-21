@@ -66,6 +66,8 @@ from .backup_core import (
     get_max_simultaneous_file_backups,
     set_max_simultaneous_file_backups,
 )
+from .backup_constants import HISTORY_COPIES_TO_KEEP_DEFAULT
+from .history_copies import set_history_copies_to_keep
 from .backup_cmdline import handle_backup
 from .restore import handle_restore, handle_decrypt
 from .verify import handle_verify
@@ -892,6 +894,15 @@ same since the last backup, but the digests are different.""",
         action="store_true",
         default=False,
         help="Show what files would be backed up without performing a backup.",
+    )
+    parser_backup.add_argument(
+        "--keep-history-copies",
+        metavar="N",
+        type=int,
+        help=f"""Before saving the backup history, a copy of it is made next to it, named by the
+time the history was last saved (UTC). Keep the newest N copies and delete older ones. The default
+is {HISTORY_COPIES_TO_KEEP_DEFAULT}. Copies made before a history schema upgrade are always kept.
+""",
     )
     parser_backup.add_argument(
         "--prompt",
@@ -2476,6 +2487,11 @@ def main(argv=None):
             if abs(args.db_cachesize) > 2000:
                 set_db_api_default_cache_size(args.db_cachesize)
             logging.info(f"Using SQLite cache_size={get_db_api_default_cache_size()}")
+
+    if getattr(args, "keep_history_copies", None) is not None:
+        if args.keep_history_copies < 0:
+            raise ValueError(f"--keep-history-copies {args.keep_history_copies} is invalid.")
+        set_history_copies_to_keep(args.keep_history_copies)
 
     if hasattr(args, "preread_db") and args.preread_db != is_preread_db_files():
         set_preread_db_files(args.preread_db)

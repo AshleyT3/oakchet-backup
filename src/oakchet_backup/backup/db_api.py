@@ -34,12 +34,12 @@ from oakchet_backup.backup.exception import (
 )
 from atbu.common.util_helpers import (
     is_platform_path_case_sensitive,
-    create_numbered_backup_of_file,
 )
 
 from .backup_constants import *
 from .backup_entities import *
 from .global_hasher import GlobalHasherDefinitions
+from .history_copies import create_pre_upgrade_copy
 
 
 class DbQueryStrings:
@@ -1689,9 +1689,9 @@ class DbAppApi:
 
                 logging.info(f"DB schema update is required: {cur_db_ver} -> {DbSchema.VERSION}")
                 logging.info(f"Create backup of DB...")
-                db_backup_filename = create_numbered_backup_of_file(
-                    path=db_file_path,
-                    not_exist_ok=False
+                db_backup_filename = create_pre_upgrade_copy(
+                    history_path=db_file_path,
+                    schema_version=cur_db_ver,
                 )
                 logging.info(f"DB backup created: {db_backup_filename}")
 

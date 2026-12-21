@@ -195,5 +195,7 @@ def test_list_upgrades_older_history_and_shows_source_with_most_files(env):
         (version,) = db.execute("SELECT version FROM backup_db;").fetchone()
     db.close()
     assert version == "0.06"
-    # The numbered copy made before the upgrade.
-    assert len(set(db_path.parent.iterdir()) - files_before) == 1
+    # The copy made before the upgrade.
+    assert [p.name for p in set(db_path.parent.iterdir()) - files_before] == [
+        f"{db_path.name}.pre-upgrade-0.05"
+    ]
