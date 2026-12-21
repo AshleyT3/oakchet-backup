@@ -26,10 +26,13 @@ import time
 import pytest
 
 from oakchet_backup.backup.backup_dao import close_db_api
+from oakchet_backup.backup.db_api import DbAppApi
 from oakchet_backup.backup.exception import BackupInformationError
+from oakchet_backup.backup.history_copies import get_timed_copies
 from oakchet_backup.backup.history_slices import (
     HISTORY_SLICE_FORMAT_VERSION,
     create_history_slice,
+    merge_history_slice,
 )
 
 _TEST_FILES = {
@@ -225,3 +228,175 @@ def test_backup_stores_slice(env):
     for prefix in ["zx-backup-info", "zz-backup-info"]:
         stored = sorted(p.name for p in dest_dir.glob(f"*/{prefix}-*.atbuinf"))
         assert stored == [f"{prefix}-{stamp}.atbuinf" for stamp in stamps]
+
+
+def _get_history_content(db_path: Path, base_name: str = None) -> tuple[list, list]:
+    """Everything in a history except row ids: its backups, and its file rows
+    with their backup name, paths and digests. With base_name, backup names
+    start with base_name instead of the history's backup name.
+    """
+    with sqlite3.connect(db_path) as db:
+        (history_base_name,) = db.execute("SELECT name FROM backups;").fetchone()
+
+        def rename(name: str) -> str:
+            return name if base_name is None else base_name + name[len(history_base_name) :]
+
+        backups = sorted(
+            (rename(row[0]), *row[1:])
+            for row in db.execute(
+                "SELECT name, backup_start_time_utc, object_name_hash_salt, backup_type, "
+                "host_name, source_paths FROM specific_backups;"
+            )
+        )
+        rows = sorted(
+            (rename(row[0]), *row[1:])
+            for row in db.execute(
+                """
+SELECT sb.name, pv.path, pv.path_lc_digest, dpv.path, bfi.last_modified, bfi.last_accessed,
+    bfi.lastmodified_stamp, bfi.size_in_bytes, bfi.is_successful, bfi.exception,
+    bfi.ciphertext_hash, bfi.encryption_IV, bfi.storage_object_name,
+    bfi.is_unchanged_since_last, bfi.is_backing_fi_digest, bfi.deduplication_option,
+    (SELECT group_concat(dv.digest_type || ':' || hex(dv.digest), ',')
+        FROM backup_file_digests bfd JOIN digest_values dv ON dv.id = bfd.digest_value_id
+        WHERE bfd.backup_file_info_id = bfi.id)
+FROM backup_file_info bfi
+INNER JOIN specific_backups sb ON sb.id = bfi.specific_backup_id
+INNER JOIN path_values pv ON pv.id = bfi.path_value_id
+INNER JOIN path_values dpv ON dpv.id = bfi.discovery_path_value_id;
+"""
+            )
+        )
+    db.close()
+    return backups, rows
+
+
+def _create_empty_history(history_path: Path, path: Path, base_name: str = None) -> Path:
+    """An empty history for the same destination as history_path."""
+    with sqlite3.connect(history_path) as db:
+        name, storage_def_id = db.execute("SELECT name, storage_def_id FROM backups;").fetchone()
+    db.close()
+    DbAppApi.create_new_db(
+        new_db_file_path=path,
+        backup_base_name=base_name or name,
+        storage_def_id=storage_def_id,
+    ).close()
+    return path
+
+
+@pytest.fixture(name="sliced")
+def fixture_sliced(env):
+    """Three backups, the full history, and a slice of each backup."""
+    source_dir, dest_dir, run_atbu = env
+    _make_three_backups(run_atbu, source_dir, dest_dir)
+    history_path = _get_history_path(dest_dir)
+    slice_paths = []
+    for idx, name in enumerate(_get_backup_names(history_path)):
+        slice_path = dest_dir.parent / f"test-slice-{idx + 1}.atbuinf"
+        create_history_slice(history_path, name, slice_path)
+        slice_paths.append(slice_path)
+    close_db_api()
+    return dest_dir, run_atbu, history_path, slice_paths
+
+
+def test_merged_slices_equal_history(sliced):
+    """Slices merged into an empty history, in any order, give the full
+    history; merging a slice again adds nothing.
+    """
+    dest_dir, _, history_path, slice_paths = sliced
+    b1, b2, b3 = _get_backup_names(history_path)
+    expected = _get_history_content(history_path)
+    for order in [[0, 1, 2], [2, 0, 1]]:
+        target = _create_empty_history(
+            history_path, dest_dir.parent / f"test-merged-{order[0]}.atbuinf"
+        )
+        results = [merge_history_slice(target, slice_paths[idx]) for idx in order]
+        assert _get_history_content(target) == expected
+        assert sum(r.file_rows_added for r in results) == len(expected[1])
+        again = merge_history_slice(target, slice_paths[2])
+        assert (again.backup_name, again.backups_added, again.file_rows_added) == (b3, [], 0)
+        assert _get_history_content(target) == expected
+    # In the order 3, 1, 2: slice 3 adds backups 1 and 2 with only the rows
+    # backup 3 needs (2 each), then their own slices add the rest.
+    assert [(r.backup_name, r.backups_added) for r in results] == [
+        (b3, [b1, b2, b3]),
+        (b1, []),
+        (b2, []),
+    ]
+    assert [r.file_rows_added for r in results] == [5 + 2 + 2, 3 - 2, 4 - 2]
+
+
+def test_slices_merged_into_older_full_copy(sliced):
+    """The newer slices merged into a full history from after backup 1 (a
+    local copy) give the full history; backup 1's own slice adds nothing.
+    """
+    _, _, history_path, slice_paths = sliced
+    b1, _, _ = _get_backup_names(history_path)
+    (after_b1,) = [p for p in get_timed_copies(history_path) if _get_backup_names(p) == [b1]]
+
+    results = [merge_history_slice(after_b1, p) for p in slice_paths]
+
+    assert [r.file_rows_added for r in results][0] == 0
+    assert _get_history_content(after_b1) == _get_history_content(history_path)
+
+
+def test_slices_merged_under_new_backup_name(sliced):
+    """Backup names are mapped to the history's backup name, e.g., after the
+    storage definition was imported under a new name.
+    """
+    dest_dir, _, history_path, slice_paths = sliced
+    target = _create_empty_history(
+        history_path, dest_dir.parent / "test-renamed.atbuinf", base_name="test-renamed"
+    )
+
+    results = [merge_history_slice(target, p) for p in slice_paths]
+
+    assert all(r.backup_name.startswith("test-renamed-") for r in results)
+    assert _get_history_content(target) == _get_history_content(
+        history_path, base_name="test-renamed"
+    )
+
+
+def test_history_from_one_slice_restores(sliced):
+    """A history recovered from backup 3's slice alone restores backup 3,
+    whose data is mostly in backups 1 and 2.
+    """
+    dest_dir, run_atbu, history_path, slice_paths = sliced
+    target = _create_empty_history(history_path, dest_dir.parent / "test-merged.atbuinf")
+    merge_history_slice(target, slice_paths[2])
+    close_db_api()
+    history_path.rename(dest_dir.parent / "test-history-aside.atbuinf")
+    shutil.copy2(target, history_path)
+    restore_dir = dest_dir.parent / "test-restore"
+
+    run_atbu(["restore", str(dest_dir), "backup:last", "files:*", str(restore_dir)])
+
+    assert len([p for p in restore_dir.rglob("*") if p.is_file()]) == 5
+
+
+def test_merge_refusals_leave_history_unchanged(sliced):
+    dest_dir, _, history_path, slice_paths = sliced
+    target = _create_empty_history(history_path, dest_dir.parent / "test-merged.atbuinf")
+    merge_history_slice(target, slice_paths[0])
+    before = target.read_bytes()
+
+    # Another destination's slice.
+    other = dest_dir.parent / "test-other-slice.atbuinf"
+    shutil.copy2(slice_paths[1], other)
+    with sqlite3.connect(other) as db:
+        db.execute("UPDATE backups SET storage_def_id = 'test-other-destination-id';")
+    db.close()
+    with pytest.raises(BackupInformationError, match="another destination"):
+        merge_history_slice(target, other)
+    # A full history, not a slice.
+    with pytest.raises(BackupInformationError, match="not a history slice"):
+        merge_history_slice(target, history_path)
+    # A damaged slice.
+    damaged = dest_dir.parent / "test-damaged-slice.atbuinf"
+    data = bytearray(slice_paths[1].read_bytes())
+    data[len(data) // 2 : len(data) // 2 + 4096] = b"\xff" * 4096
+    damaged.write_bytes(bytes(data))
+    with pytest.raises(Exception):
+        merge_history_slice(target, damaged)
+
+    close_db_api()
+    assert target.read_bytes() == before
