@@ -870,6 +870,15 @@ See '{ATBU_PROGRAM_NAME} help patterns'.
 """,
     )
     parser_backup.add_argument(
+        "--show-excluded-files",
+        action="store_true",
+        default=False,
+        help="""Show each file excluded by --exclude. By default, only the exclude patterns and the
+number of files excluded are shown. With --logfile and --loglevel DEBUG, each excluded file is also
+written to the log file.
+""",
+    )
+    parser_backup.add_argument(
         "--detect-bitrot",
         "--dbr",
         "--detect-sneaky-corruption",

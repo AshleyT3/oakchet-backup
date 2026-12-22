@@ -616,10 +616,15 @@ def handle_backup(args):
             for idx, source_location in enumerate(source_locations):
                 idx_str = f"  Source location #{idx} "
                 logging.info(f"{idx_str:.<35} {source_location}")
+            for idx, exclude_pattern in enumerate(exclude_patterns):
+                idx_str = f"  Exclude pattern #{idx} "
+                logging.info(f"{idx_str:.<35} {exclude_pattern}")
 
             logging.info(f"Searching for files...")
             file_info_list = get_local_file_information(
-                src_dirs_wc=source_locations, exclude_patterns=exclude_patterns
+                src_dirs_wc=source_locations,
+                exclude_patterns=exclude_patterns,
+                show_excluded_files=getattr(args, "show_excluded_files", False),
             )
             if len(file_info_list) == 0:
                 logging.info(f"No files found, nothing to backup.")

@@ -578,7 +578,9 @@ class SourceSpecifierDiscoveries:
 
 
 def get_local_file_information(
-    src_dirs_wc: list[str], exclude_patterns: list[str]
+    src_dirs_wc: list[str],
+    exclude_patterns: list[str],
+    show_excluded_files: bool = False,
 ) -> list[BackupFileInformation]:
     r"""Given locations containing one or more paths to search, return a list
     of discovered files.
@@ -592,9 +594,15 @@ def get_local_file_information(
     This function will return a list of file information each of which will
     have its file_info.discovery_path set to the src_dirs_wc path, without its
     glob pattern, leading to its discovery.
+
+    Each file excluded by exclude_patterns is logged at debug level, or at info
+    level if show_excluded_files is True. Their count is logged at the end.
     """
 
     exclude_patterns = list(map(os.path.normcase, exclude_patterns))
+    # Paths excluded by exclude_patterns. A path can be found by more than one
+    # selection, so it is counted and logged once.
+    user_excluded_paths: set[str] = set()
 
     def is_ignored(path):
         if is_system_excluded_path(path):
@@ -605,7 +613,12 @@ def get_local_file_information(
             return False
         path_nc = os.path.normcase(path)
         if any(map(lambda pat: fnmatchcase(name=path_nc, pat=pat), exclude_patterns)):
-            logging.info(f"Ignoring user-excluded path: {path}")
+            if path not in user_excluded_paths:
+                user_excluded_paths.add(path)
+                logging.log(
+                    logging.INFO if show_excluded_files else logging.DEBUG,
+                    f"Ignoring user-excluded path: {path}",
+                )
             return True
         return False
 
@@ -710,4 +723,6 @@ def get_local_file_information(
             file_info_list.append(
                 BackupFileInformation(path=p, discovery_path=discovery_path)
             )
+    if exclude_patterns:
+        logging.info(f"Excluded files: {len(user_excluded_paths):,}")
     return file_info_list

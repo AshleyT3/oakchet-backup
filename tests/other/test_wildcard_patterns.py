@@ -17,6 +17,7 @@ folder separators. A source pattern searches subfolders only if it has **.
 Existing users' scripts rely on this, so it must not change unnoticed.
 """
 
+import logging
 import os
 from pathlib import Path
 
@@ -83,3 +84,44 @@ def test_exclude_patterns_match_anywhere_in_path(source_dir: Path):
     assert found == sorted(
         p for p in TEST_FILES if ".venv" not in p and not p.endswith(".exe")
     )
+
+
+def _get_exclusion_records(caplog) -> tuple[list, list]:
+    """The per-file exclusion records and the count records."""
+    files = [r for r in caplog.records if "Ignoring user-excluded path" in r.getMessage()]
+    counts = [r for r in caplog.records if r.getMessage().startswith("Excluded files:")]
+    return files, counts
+
+
+@pytest.mark.parametrize(
+    "show_excluded_files, file_level",
+    [(False, logging.DEBUG), (True, logging.INFO)],
+)
+def test_excluded_files_logged_once_and_counted(
+    source_dir: Path, caplog, show_excluded_files, file_level
+):
+    """Each excluded file is logged once, at debug level unless asked to be
+    shown, even when two selections find it. Their count is shown.
+    """
+    caplog.set_level(logging.DEBUG)
+    get_local_file_information(
+        src_dirs_wc=[str(source_dir), str(source_dir / "proj")],
+        exclude_patterns=[f"*{os.sep}.venv{os.sep}*", "*.exe"],
+        show_excluded_files=show_excluded_files,
+    )
+
+    files, counts = _get_exclusion_records(caplog)
+    excluded = sorted(
+        os.path.relpath(r.getMessage().split(": ", 1)[1], source_dir) for r in files
+    )
+    assert excluded == [os.path.join("proj", ".venv", "lib", "d.txt"), "top.exe"]
+    assert {r.levelno for r in files} == {file_level}
+    assert [(r.levelno, r.getMessage()) for r in counts] == [
+        (logging.INFO, "Excluded files: 2")
+    ]
+
+
+def test_no_exclusion_count_without_exclude_patterns(source_dir: Path, caplog):
+    caplog.set_level(logging.DEBUG)
+    get_local_file_information(src_dirs_wc=[str(source_dir)], exclude_patterns=[])
+    assert _get_exclusion_records(caplog) == ([], [])
